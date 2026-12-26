@@ -116,6 +116,9 @@ internal fun MediaSelectionScaffold(
     var showDeleteVideosConfirmation by rememberSaveable { mutableStateOf(value = false) }
     val selectedItemsSize = selectionManager.selectionItems.size
     val totalItemsSize = mediaHolder?.run { folders.size + videos.size } ?: 0
+    val selectedVideos = selectionManager.selectionItems.mapNotNull { item ->
+        mediaHolder?.videos?.find { it.uriString == item.id }
+    }
 
     Scaffold(
         contentWindowInsets = playbackScreenInsets(),
@@ -188,6 +191,18 @@ internal fun MediaSelectionScaffold(
                 showRenameAction = selectionManager.isSingleVideoSelected,
                 showInfoAction = selectionManager.isSingleVideoSelected,
                 showHideAction = selectionManager.selectionItems.isNotEmpty(),
+                burnedInSubtitlesMarked = selectedVideos.isNotEmpty() &&
+                    selectedVideos.all { it.hasBurnedInSubtitles },
+                showBurnedInSubtitlesAction = selectedVideos.isNotEmpty(),
+                onBurnedInSubtitlesAction = {
+                    onAction(
+                        MediaPickerAction.SetBurnedInSubtitles(
+                            videoPaths = selectedVideos.map { it.path },
+                            marked = !selectedVideos.all { it.hasBurnedInSubtitles },
+                        ),
+                    )
+                    selectionManager.exitSelectionMode()
+                },
                 onPlayAction = {
                     onAction(MediaPickerAction.PlaySelectedItems(selectionManager.selectionItems))
                     selectionManager.exitSelectionMode()
@@ -898,6 +913,9 @@ private fun SelectionActionsSheet(
     showRenameAction: Boolean,
     showInfoAction: Boolean,
     showHideAction: Boolean,
+    burnedInSubtitlesMarked: Boolean,
+    showBurnedInSubtitlesAction: Boolean,
+    onBurnedInSubtitlesAction: () -> Unit,
     onPlayAction: () -> Unit,
     onAddToPlaylistAction: () -> Unit,
     onRenameAction: () -> Unit,
@@ -993,6 +1011,20 @@ private fun SelectionActionsSheet(
                         imageVector = NextIcons.Info,
                         title = stringResource(id = R.string.info),
                         onClick = onInfoAction,
+                    )
+                }
+                if (showBurnedInSubtitlesAction) {
+                    SelectionAction(
+                        isTv = isTv,
+                        imageVector = NextIcons.Subtitle,
+                        title = stringResource(
+                            id = if (burnedInSubtitlesMarked) {
+                                R.string.unmark_burned_in_subtitles
+                            } else {
+                                R.string.mark_burned_in_subtitles
+                            },
+                        ),
+                        onClick = onBurnedInSubtitlesAction,
                     )
                 }
                 if (showHideAction) {

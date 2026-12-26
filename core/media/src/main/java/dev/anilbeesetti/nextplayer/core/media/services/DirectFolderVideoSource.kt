@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.util.LruCache
 import dev.anilbeesetti.nextplayer.core.common.di.DiQualifiers
+import dev.anilbeesetti.nextplayer.core.common.extensions.isSubtitleForVideo
 import dev.anilbeesetti.nextplayer.core.datastore.datasource.AppPreferencesDataSource
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 import java.io.File
@@ -122,15 +123,19 @@ class DirectFolderVideoSource(
                     null,
                 )
             }.getOrNull() ?: continue
+            val folderVideos = mutableListOf<MediaVideo>()
+            val fileNames = mutableListOf<String>()
             cursor.use {
                 val idIndex = it.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
                 val mimeIndex = it.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
+                val nameIndex = it.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)
                 while (it.moveToNext()) {
                     val documentId = it.getString(idIndex) ?: continue
                     if (it.getString(mimeIndex) == Document.MIME_TYPE_DIR) {
                         pending.add(documentId)
                         continue
                     }
+                    it.getString(nameIndex)?.let(fileNames::add)
                     val documentUri = DocumentsContract.buildDocumentUriUsingTree(
                         treeUri,
                         documentId,
@@ -138,8 +143,18 @@ class DirectFolderVideoSource(
                     it.toMediaVideo(
                         documentUri,
                         documentId,
-                    )?.let(videos::add)
+                    )?.let(folderVideos::add)
                 }
+            }
+            folderVideos.mapTo(videos) { video ->
+                video.copy(
+                    hasSubtitleFile = fileNames.any {
+                        isSubtitleForVideo(
+                            video.title,
+                            it,
+                        )
+                    },
+                )
             }
         }
         return videos

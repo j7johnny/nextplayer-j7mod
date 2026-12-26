@@ -658,4 +658,12 @@
     <string name="add_direct_scan_folder">Add folder</string>
     <string name="remove_direct_scan_folder">Stop scanning this folder?</string>
     <string name="direct_scan_folder_unsupported">Choose a folder on the device storage, an SD card or a USB drive</string>
+    <string name="subtitle_file_label">Subtitles</string>
+    <string name="burned_in_subtitles_label">Burned-in subs</string>
+    <string name="mark_burned_in_subtitles">Mark burned-in subtitles</string>
+    <string name="unmark_burned_in_subtitles">Remove burned-in subtitle mark</string>
+    <string name="delete_subtitle_file">Delete subtitle file</string>
+    <string name="delete_subtitle_file_confirm">Delete %1$s from this device? This can\'t be undone.</string>
+    <string name="subtitle_file_deleted">Subtitle file deleted</string>
+    <string name="subtitle_file_delete_failed">Couldn\'t delete this subtitle file</string>
 </resources>

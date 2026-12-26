@@ -72,6 +72,7 @@ import dev.anilbeesetti.nextplayer.core.common.extensions.isTelevision
 import dev.anilbeesetti.nextplayer.core.model.Playlist
 import dev.anilbeesetti.nextplayer.core.model.PlaylistItem
 import dev.anilbeesetti.nextplayer.core.model.PlaylistType
+import dev.anilbeesetti.nextplayer.core.model.Video
 import dev.anilbeesetti.nextplayer.core.ui.R
 import dev.anilbeesetti.nextplayer.core.ui.base.DataState
 import dev.anilbeesetti.nextplayer.core.ui.components.NextDialog
@@ -570,6 +571,28 @@ private fun RemoveVideoDialog(
     )
 }
 
+/** Marks a video that has a subtitle file beside it, or that the user marked as burned-in. */
+@Composable
+private fun PlaylistSubtitleLabel(video: Video, modifier: Modifier = Modifier) {
+    val label = when {
+        video.hasSubtitleFile -> stringResource(R.string.subtitle_file_label)
+        video.hasBurnedInSubtitles -> stringResource(R.string.burned_in_subtitles_label)
+        else -> return
+    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onTertiary,
+        modifier = modifier
+            .clip(MaterialTheme.shapes.extraSmall)
+            .background(MaterialTheme.colorScheme.tertiary)
+            .padding(
+                horizontal = 4.dp,
+                vertical = 1.dp,
+            ),
+    )
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun PlaylistVideoRow(
@@ -645,6 +668,14 @@ private fun PlaylistVideoRow(
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
+                    item.video?.let { video ->
+                        PlaylistSubtitleLabel(
+                            video = video,
+                            modifier = Modifier
+                                .padding(4.dp)
+                                .align(Alignment.BottomStart),
+                        )
+                    }
                 }
             }
         },

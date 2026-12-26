@@ -1,11 +1,16 @@
 package dev.anilbeesetti.nextplayer.core.media.services
 
 import android.net.Uri
+import dev.anilbeesetti.nextplayer.core.common.di.DiQualifiers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import org.koin.core.annotation.Named
 import org.koin.core.annotation.Single
 
 /**
@@ -16,7 +21,9 @@ import org.koin.core.annotation.Single
 class LibraryMediaService(
     private val mediaStore: MediaStoreMediaService,
     private val directFolders: DirectFolderVideoSource,
+    @Named(DiQualifiers.IO_DISPATCHER) private val ioDispatcher: CoroutineDispatcher,
 ) : MediaService {
+    private val subtitles = SubtitlePresence()
 
     override fun observeFolders(folderPath: String?): Flow<List<MediaFolder>> =
         observeVideos(folderPath).map { it.toMediaFolders() }
@@ -43,15 +50,19 @@ class LibraryMediaService(
         fetchVideos(folderPath).toMediaFolders()
 
     override suspend fun fetchVideos(folderPath: String?): List<MediaVideo> =
-        mediaStore.fetchVideos(folderPath).mergeWith(
-            directFolders.videos.first().under(folderPath),
-        )
+        withContext(ioDispatcher) {
+            subtitles.mark(mediaStore.fetchVideos(folderPath)).mergeWith(
+                directFolders.videos.first().under(folderPath),
+            )
+        }
 
     override suspend fun findVideo(uri: Uri): MediaVideo? =
         if (uri.authority == EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY) {
             directFolders.findVideo(uri)
         } else {
-            mediaStore.findVideo(uri)
+            mediaStore.findVideo(uri)?.let { video ->
+                withContext(ioDispatcher) { subtitles.mark(listOf(video)).first() }
+            }
         }
 
     override suspend fun findFolder(path: String): MediaFolder? =
@@ -67,7 +78,8 @@ class LibraryMediaService(
     ): Flow<List<MediaVideo>> = combine(
         mediaStoreVideos,
         directFolders.videos,
-    ) { indexed, direct -> indexed.mergeWith(direct.under(folderPath)) }
+    ) { indexed, direct -> subtitles.mark(indexed).mergeWith(direct.under(folderPath)) }
+        .flowOn(ioDispatcher)
         .distinctUntilChanged()
 
     private fun List<MediaVideo>.mergeWith(direct: List<MediaVideo>): List<MediaVideo> {

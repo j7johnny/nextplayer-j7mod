@@ -589,4 +589,12 @@
     <string name="add_direct_scan_folder">新增資料夾</string>
     <string name="remove_direct_scan_folder">不再掃描這個資料夾？</string>
     <string name="direct_scan_folder_unsupported">請選擇手機儲存空間、SD 卡或 USB 隨身碟裡的資料夾</string>
+    <string name="subtitle_file_label">字幕</string>
+    <string name="burned_in_subtitles_label">內嵌字幕</string>
+    <string name="mark_burned_in_subtitles">標記為畫面內嵌字幕</string>
+    <string name="unmark_burned_in_subtitles">取消內嵌字幕標記</string>
+    <string name="delete_subtitle_file">刪除字幕檔</string>
+    <string name="delete_subtitle_file_confirm">要從裝置刪除「%1$s」嗎？刪除後無法復原。</string>
+    <string name="subtitle_file_deleted">已刪除字幕檔</string>
+    <string name="subtitle_file_delete_failed">無法刪除這個字幕檔</string>
 </resources>

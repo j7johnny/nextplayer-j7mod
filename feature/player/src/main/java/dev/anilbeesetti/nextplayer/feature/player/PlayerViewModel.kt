@@ -42,6 +42,7 @@ class PlayerViewModel(
         val setDolbyVisionConversion: (Boolean) -> Unit,
         val tryDecoderFallback: () -> Unit,
         val requestRename: () -> Unit,
+        val deleteSubtitle: (Uri) -> Unit = {},
     )
 
     private val stateInternal = MutableStateFlow(
@@ -68,6 +69,8 @@ class PlayerViewModel(
             is PlayerAction.SelectAudio -> output.selectAudio()
 
             is PlayerAction.RequestRename -> output.requestRename()
+
+            is PlayerAction.DeleteSubtitle -> output.deleteSubtitle(action.uri)
 
             is PlayerAction.PlayInBackground -> output.playInBackground()
 
@@ -222,6 +225,7 @@ sealed interface PlayerAction {
     data object SelectSubtitle : PlayerAction
     data object SelectAudio : PlayerAction
     data object RequestRename : PlayerAction
+    data class DeleteSubtitle(val uri: Uri) : PlayerAction
     data object PlayInBackground : PlayerAction
     data class SetVideoDecoderMode(val mode: DecoderMode) : PlayerAction
     data class SetAudioDecoderMode(val mode: DecoderMode) : PlayerAction

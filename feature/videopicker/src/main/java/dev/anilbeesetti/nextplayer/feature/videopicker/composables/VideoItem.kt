@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -261,6 +262,32 @@ fun VideoGridItem(
     )
 }
 
+/** Marks a video that has a subtitle file beside it, or that the user marked as burned-in. */
+@Composable
+fun SubtitleChips(video: Video, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (video.hasSubtitleFile) {
+            InfoChip(
+                text = stringResource(R.string.subtitle_file_label),
+                backgroundColor = MaterialTheme.colorScheme.tertiary,
+                contentColor = MaterialTheme.colorScheme.onTertiary,
+                shape = MaterialTheme.shapes.extraSmall,
+            )
+        }
+        if (video.hasBurnedInSubtitles) {
+            InfoChip(
+                text = stringResource(R.string.burned_in_subtitles_label),
+                backgroundColor = MaterialTheme.colorScheme.secondary,
+                contentColor = MaterialTheme.colorScheme.onSecondary,
+                shape = MaterialTheme.shapes.extraSmall,
+            )
+        }
+    }
+}
+
 /** True if the video is local. Remote videos avoid full download and use a placeholder. */
 private fun Video.isLocalUri(): Boolean {
     val scheme = uriString.toUri().scheme
@@ -330,6 +357,15 @@ private fun ThumbnailView(
                 backgroundColor = Color.Black.copy(alpha = 0.6f),
                 contentColor = Color.White,
                 shape = MaterialTheme.shapes.extraSmall,
+            )
+        }
+
+        if (video.hasSubtitleFile || video.hasBurnedInSubtitles) {
+            SubtitleChips(
+                video = video,
+                modifier = Modifier
+                    .padding(5.dp)
+                    .align(Alignment.BottomStart),
             )
         }
 

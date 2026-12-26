@@ -84,6 +84,9 @@ class FakeMediaRepository : MediaRepository {
     override suspend fun addExternalSubtitleToMedium(uri: String, subtitleUri: Uri) {
     }
 
+    override suspend fun removeExternalSubtitleFromMedium(uri: String, subtitleUri: Uri) {
+    }
+
     override suspend fun updateSubtitleDelay(uri: String, delay: Long) {
     }
 

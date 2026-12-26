@@ -2,11 +2,15 @@ package dev.anilbeesetti.nextplayer.feature.player
 
 import android.annotation.SuppressLint
 import android.content.ComponentName
+import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
@@ -58,6 +62,7 @@ import dev.anilbeesetti.nextplayer.feature.player.service.addAudioTrack
 import dev.anilbeesetti.nextplayer.feature.player.service.addSubtitleTrack
 import dev.anilbeesetti.nextplayer.feature.player.service.decoderServiceState
 import dev.anilbeesetti.nextplayer.feature.player.service.expandedPlaybackIntent
+import dev.anilbeesetti.nextplayer.feature.player.service.removeSubtitleTrack
 import dev.anilbeesetti.nextplayer.feature.player.service.retainPlaybackUriPermissions
 import dev.anilbeesetti.nextplayer.feature.player.service.setAudioDecoderMode
 import dev.anilbeesetti.nextplayer.feature.player.service.setDolbyVisionConversion
@@ -74,6 +79,7 @@ import dev.anilbeesetti.nextplayer.feature.player.utils.PlaylistPlaybackContract
 import dev.anilbeesetti.nextplayer.feature.player.utils.VideoRename
 import dev.anilbeesetti.nextplayer.feature.player.utils.isMediaStoreVideo
 import dev.anilbeesetti.nextplayer.feature.player.utils.toMediaQueue
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -379,7 +385,80 @@ class PlayerActivity : ComponentActivity() {
         },
         tryDecoderFallback = { lifecycleScope.launch { mediaController?.tryDecoderFallback() } },
         requestRename = ::requestVideoRename,
+        deleteSubtitle = ::deleteSubtitle,
     )
+
+    /** Deletes a subtitle file beside the video, then drops its track from playback. */
+    private fun deleteSubtitle(uri: Uri) {
+        lifecycleScope.launch {
+            val deleted = try {
+                deleteSubtitleFile(uri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (deleted) {
+                runCatching {
+                    contentResolver.releasePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                mediaController?.removeSubtitleTrack(uri)
+            }
+            Toast.makeText(
+                this@PlayerActivity,
+                if (deleted) {
+                    coreUiR.string.subtitle_file_deleted
+                } else {
+                    coreUiR.string.subtitle_file_delete_failed
+                },
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    private suspend fun deleteSubtitleFile(uri: Uri): Boolean {
+        if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
+            // Subtitles in folders picked in the folder picker, or opened with the file picker.
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    DocumentsContract.deleteDocument(
+                        contentResolver,
+                        uri,
+                    )
+                }
+                    .getOrDefault(false)
+            }
+        }
+        val file = uri.path?.let(::File) ?: return false
+        if (withContext(Dispatchers.IO) { file.delete() }) return true
+        // Shared storage only lets the app delete another app's file through a system request.
+        val mediaStoreUri = withContext(Dispatchers.IO) { mediaStoreFileUri(file) }
+            ?: return false
+        return mediaOperations.deleteMedia(
+            uris = listOf(mediaStoreUri),
+            permanently = true,
+        ) && withContext(Dispatchers.IO) { !file.exists() }
+    }
+
+    private fun mediaStoreFileUri(file: File): Uri? {
+        val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        return contentResolver.query(
+            collection,
+            arrayOf(MediaStore.Files.FileColumns._ID),
+            "${MediaStore.Files.FileColumns.DATA} = ?",
+            arrayOf(file.path),
+            null,
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            ContentUris.withAppendedId(
+                collection,
+                cursor.getLong(0),
+            )
+        }
+    }
 
     private fun requestVideoRename() {
         if (renameJob?.isActive == true || videoToRename != null) return

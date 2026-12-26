@@ -310,6 +310,7 @@ internal fun MediaPlayerControls(
                     onAction(PlayerAction.SetAudioDecoderMode(mode = it))
                 },
                 onSelectSubtitleClick = { onAction(PlayerAction.SelectSubtitle) },
+                onDeleteSubtitle = { onAction(PlayerAction.DeleteSubtitle(it)) },
                 onSelectAudioClick = { onAction(PlayerAction.SelectAudio) },
                 onSubtitleOptionEvent = {
                     onAction(PlayerAction.OnSubtitleOptionEvent(event = it))

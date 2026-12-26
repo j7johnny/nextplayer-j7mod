@@ -15,4 +15,6 @@ data class MediaVideo(
     val height: Int,
     val dateModified: Long,
     val dateAdded: Long,
+    // A subtitle file with the video's name sits in the same folder.
+    val hasSubtitleFile: Boolean = false,
 )

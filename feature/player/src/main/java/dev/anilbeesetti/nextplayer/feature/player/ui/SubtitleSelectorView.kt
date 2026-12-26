@@ -1,5 +1,6 @@
 package dev.anilbeesetti.nextplayer.feature.player.ui
 
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -19,7 +20,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,8 +42,12 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import dev.anilbeesetti.nextplayer.core.ui.R
+import dev.anilbeesetti.nextplayer.core.ui.components.CancelButton
+import dev.anilbeesetti.nextplayer.core.ui.components.NextDialog
 import dev.anilbeesetti.nextplayer.core.ui.components.NextOutlinedTextField
+import dev.anilbeesetti.nextplayer.core.ui.designsystem.NextIcons
 import dev.anilbeesetti.nextplayer.feature.player.extensions.getName
+import dev.anilbeesetti.nextplayer.feature.player.extensions.sidecarSubtitleUri
 import dev.anilbeesetti.nextplayer.feature.player.state.SubtitleOptionsEvent
 import dev.anilbeesetti.nextplayer.feature.player.state.rememberSubtitleOptionsState
 import dev.anilbeesetti.nextplayer.feature.player.state.rememberTracksState
@@ -58,6 +65,7 @@ fun BoxScope.SubtitleSelectorView(
     player: Player,
     onSelectSubtitleClick: () -> Unit,
     onEvent: (SubtitleOptionsEvent) -> Unit = {},
+    onDeleteSubtitle: (Uri) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val subtitleTracksState = rememberTracksState(
@@ -68,6 +76,9 @@ fun BoxScope.SubtitleSelectorView(
         player = player,
         onEvent = onEvent,
     )
+    var subtitleToDelete by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+    val subtitleFiles = player.currentMediaItem?.localConfiguration?.subtitleConfigurations
+        .orEmpty()
 
     OverlayView(
         modifier = modifier,
@@ -82,17 +93,31 @@ fun BoxScope.SubtitleSelectorView(
                 .selectableGroup(),
         ) {
             subtitleTracksState.tracks.forEachIndexed { index, track ->
-                RadioButtonRow(
-                    selected = track.isSelected,
-                    text = track.mediaTrackGroup.getName(
-                        C.TRACK_TYPE_TEXT,
-                        index = index,
-                    ),
-                    onClick = {
-                        subtitleTracksState.switchTrack(index = index)
-                        onDismiss()
-                    },
+                val name = track.mediaTrackGroup.getName(
+                    C.TRACK_TYPE_TEXT,
+                    index = index,
                 )
+                val fileUri = track.mediaTrackGroup.sidecarSubtitleUri(subtitleFiles)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButtonRow(
+                        modifier = Modifier.weight(1f),
+                        selected = track.isSelected,
+                        text = name,
+                        onClick = {
+                            subtitleTracksState.switchTrack(index = index)
+                            onDismiss()
+                        },
+                    )
+                    // Only subtitle files beside the video can be deleted, not embedded tracks.
+                    if (fileUri != null) {
+                        IconButton(onClick = { subtitleToDelete = fileUri to name }) {
+                            Icon(
+                                imageVector = NextIcons.Delete,
+                                contentDescription = stringResource(R.string.delete_subtitle_file),
+                            )
+                        }
+                    }
+                }
             }
             RadioButtonRow(
                 selected = subtitleTracksState.tracks.none { it.isSelected },
@@ -127,6 +152,31 @@ fun BoxScope.SubtitleSelectorView(
                 onStepFinished = subtitleOptionsState::finishSpeedAdjustment,
             )
         }
+    }
+
+    subtitleToDelete?.let { (uri, name) ->
+        NextDialog(
+            onDismissRequest = { subtitleToDelete = null },
+            title = { Text(text = stringResource(R.string.delete_subtitle_file)) },
+            content = {
+                Text(
+                    text = stringResource(
+                        R.string.delete_subtitle_file_confirm,
+                        name,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        subtitleToDelete = null
+                        onDeleteSubtitle(uri)
+                        onDismiss()
+                    },
+                ) { Text(text = stringResource(R.string.delete)) }
+            },
+            dismissButton = { CancelButton(onClick = { subtitleToDelete = null }) },
+        )
     }
 }
 

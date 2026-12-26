@@ -108,6 +108,20 @@ class MediaPickerViewModel(
         collectPlaylists()
     }
 
+    private fun setBurnedInSubtitles(paths: List<String>, marked: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateApplicationPreferences {
+                it.copy(
+                    burnedInSubtitleVideos = if (marked) {
+                        (it.burnedInSubtitleVideos + paths).distinct()
+                    } else {
+                        it.burnedInSubtitleVideos - paths.toSet()
+                    },
+                )
+            }
+        }
+    }
+
     override fun onAction(action: MediaPickerAction) {
         when (action) {
             is MediaPickerAction.OnNavigateUpClick -> output.navigateUp()
@@ -141,6 +155,11 @@ class MediaPickerViewModel(
             )
 
             is MediaPickerAction.ShareSelectedItems -> shareSelectedItems(action.selectionItems)
+
+            is MediaPickerAction.SetBurnedInSubtitles -> setBurnedInSubtitles(
+                paths = action.videoPaths,
+                marked = action.marked,
+            )
 
             is MediaPickerAction.ShowMediaInfo -> showMediaInfo(action.video)
 
@@ -640,6 +659,9 @@ sealed interface HideFlowState {
 }
 
 sealed interface MediaPickerAction {
+    /** Marks or unmarks videos whose picture carries subtitles (burned-in). */
+    data class SetBurnedInSubtitles(val videoPaths: List<String>, val marked: Boolean) :
+        MediaPickerAction
     data object OnNavigateUpClick : MediaPickerAction
     data class OnPlayVideo(val uri: Uri) : MediaPickerAction
     data class OnFolderClick(val folderPath: String) : MediaPickerAction

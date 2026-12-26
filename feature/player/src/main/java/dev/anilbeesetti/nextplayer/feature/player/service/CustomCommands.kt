@@ -19,6 +19,7 @@ enum class CustomCommands(val customAction: String) {
     RETRY_CAST(customAction = "RETRY_CAST"),
     PLAY_ON_PHONE(customAction = "PLAY_ON_PHONE"),
     ADD_SUBTITLE_TRACK(customAction = "ADD_SUBTITLE_TRACK"),
+    REMOVE_SUBTITLE_TRACK(customAction = "REMOVE_SUBTITLE_TRACK"),
     ADD_AUDIO_TRACK(customAction = "ADD_AUDIO_TRACK"),
     SET_SKIP_SILENCE_ENABLED(customAction = "SET_SKIP_SILENCE_ENABLED"),
     GET_SKIP_SILENCE_ENABLED(customAction = "GET_SKIP_SILENCE_ENABLED"),
@@ -124,6 +125,24 @@ suspend fun MediaController.addSubtitleTrack(uri: Uri): Boolean {
     )
     return sendCustomCommand(
         CustomCommands.ADD_SUBTITLE_TRACK.sessionCommand,
+        args,
+    ).await().resultCode == SessionResult.RESULT_SUCCESS
+}
+
+/** Drops a subtitle file's track from the current video and from its saved subtitles. */
+suspend fun MediaController.removeSubtitleTrack(uri: Uri): Boolean {
+    val args = Bundle().apply {
+        putString(
+            CustomCommands.SUBTITLE_TRACK_URI_KEY,
+            uri.toString(),
+        )
+        putString(
+            CustomCommands.SUBTITLE_MEDIA_ID_KEY,
+            currentMediaItem?.mediaId,
+        )
+    }
+    return sendCustomCommand(
+        CustomCommands.REMOVE_SUBTITLE_TRACK.sessionCommand,
         args,
     ).await().resultCode == SessionResult.RESULT_SUCCESS
 }

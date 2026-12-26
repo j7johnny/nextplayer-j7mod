@@ -23,6 +23,10 @@ data class Video(
     val videoStream: VideoStreamInfo? = null,
     val audioStreams: List<AudioStreamInfo> = emptyList(),
     val subtitleStreams: List<SubtitleStreamInfo> = emptyList(),
+    // A subtitle file with the video's name sits in the same folder.
+    val hasSubtitleFile: Boolean = false,
+    // The user marked the picture as carrying subtitles (burned-in or hardcoded).
+    val hasBurnedInSubtitles: Boolean = false,
 ) : Serializable {
 
     val displayName: String = nameWithExtension.substringBeforeLast(delimiter = ".")

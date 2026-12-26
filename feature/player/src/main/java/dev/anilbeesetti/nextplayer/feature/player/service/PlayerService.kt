@@ -96,6 +96,7 @@ import dev.anilbeesetti.nextplayer.feature.player.extensions.reloadCurrentMediaI
 import dev.anilbeesetti.nextplayer.feature.player.extensions.seekToExactPosition
 import dev.anilbeesetti.nextplayer.feature.player.extensions.setExtras
 import dev.anilbeesetti.nextplayer.feature.player.extensions.setIsScrubbingModeEnabled
+import dev.anilbeesetti.nextplayer.feature.player.extensions.sidecarSubtitleUri
 import dev.anilbeesetti.nextplayer.feature.player.extensions.subtitleDelayMilliseconds
 import dev.anilbeesetti.nextplayer.feature.player.extensions.subtitleSpeed
 import dev.anilbeesetti.nextplayer.feature.player.extensions.subtitleTrackIndex
@@ -485,6 +486,21 @@ class PlayerService : MediaSessionService() {
                         )
                     }
                 }
+                // A video with only one subtitle track opens with it shown, unless the viewer
+                // already chose a subtitle setting for this video.
+                val savedSubtitleChoice = player.mediaMetadata.subtitleTrackIndex
+                    .takeIf { playerPreferences.rememberSelections }
+                if (savedSubtitleChoice == null) {
+                    val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                    if (textGroups.size == 1 && textGroups[0].isSupported &&
+                        !textGroups[0].isSelected
+                    ) {
+                        player.switchTrack(
+                            C.TRACK_TYPE_TEXT,
+                            trackIndex = 0,
+                        )
+                    }
+                }
                 if (!playerPreferences.rememberSelections) return
                 mediaSession?.player?.mediaMetadata?.audioTrackIndex?.takeIf {
                     pending == null
@@ -863,6 +879,52 @@ class PlayerService : MediaSessionService() {
                             audioDecoderName,
                         ),
                     )
+                }
+
+                CustomCommands.REMOVE_SUBTITLE_TRACK -> {
+                    val subtitleUri = args.getString(CustomCommands.SUBTITLE_TRACK_URI_KEY)?.toUri()
+                        ?: return@future SessionResult(SessionError.ERROR_BAD_VALUE)
+                    val player = session.player as? ExoPlayer
+                        ?: return@future SessionResult(SessionError.ERROR_INVALID_STATE)
+                    val expectedId = args.getString(CustomCommands.SUBTITLE_MEDIA_ID_KEY)
+                    val currentMediaItem = player.currentMediaItem
+                        ?.takeIf { expectedId == null || it.mediaId == expectedId }
+                        ?: return@future SessionResult(SessionError.ERROR_INVALID_STATE)
+                    mediaRepository.removeExternalSubtitleFromMedium(
+                        currentMediaItem.mediaId,
+                        subtitleUri,
+                    )
+                    val subtitles = currentMediaItem.localConfiguration?.subtitleConfigurations
+                        .orEmpty()
+                    val remaining = subtitles.filterNot {
+                        it.uri == subtitleUri || it.id == subtitleUri.toString()
+                    }
+                    if (remaining.size == subtitles.size) {
+                        return@future SessionResult(SessionResult.RESULT_SUCCESS)
+                    }
+                    val textGroups = player.currentTracks.groups.filter {
+                        it.type == C.TRACK_TYPE_TEXT
+                    }
+                    val removedIndex = textGroups.indexOfFirst {
+                        it.mediaTrackGroup.sidecarSubtitleUri(subtitles) == subtitleUri
+                    }
+                    val selectedIndex = textGroups.indexOfFirst { it.isSelected }
+                    val subtitleTrackIndex = when {
+                        selectedIndex < 0 || selectedIndex == removedIndex -> -1
+                        removedIndex in 0 until selectedIndex -> selectedIndex - 1
+                        else -> selectedIndex
+                    }
+                    player.reloadCurrentMediaItem(
+                        currentMediaItem.buildUpon()
+                            .setSubtitleConfigurations(remaining)
+                            .build()
+                            .copy(subtitleTrackIndex = subtitleTrackIndex),
+                    )
+                    mediaRepository.updateMediumSubtitleTrack(
+                        currentMediaItem.mediaId,
+                        subtitleTrackIndex,
+                    )
+                    return@future SessionResult(SessionResult.RESULT_SUCCESS)
                 }
 
                 CustomCommands.ADD_SUBTITLE_TRACK -> {

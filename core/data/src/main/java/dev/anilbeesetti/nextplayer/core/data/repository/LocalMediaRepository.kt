@@ -30,6 +30,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -57,25 +58,38 @@ class LocalMediaRepository(
     private fun observeVideoDetails(videos: Flow<List<MediaVideo>>): Flow<List<Video>> = combine(
         videos,
         mediumStateDao.getAll(),
+        burnedInSubtitlePaths,
     ) {
             mediaVideos,
             mediumStates,
+            burnedInPaths,
         ->
         val statesMap = mediumStates.associateBy { it.uriString }
         mediaVideos.map { mediaVideo ->
             val mediaState = statesMap[mediaVideo.uri.toString()]
-            mediaVideo.toVideo(mediaState = mediaState)
+            mediaVideo.toVideo(mediaState = mediaState).markBurnedIn(burnedInPaths)
         }
     }
+
+    // Videos the user marked as having subtitles in the picture, by path.
+    private val burnedInSubtitlePaths: Flow<Set<String>>
+        get() = appPreferencesDataSource.preferences
+            .map { it.burnedInSubtitleVideos.toSet() }
+            .distinctUntilChanged()
+
+    private fun Video.markBurnedIn(paths: Set<String>): Video =
+        if (path in paths) copy(hasBurnedInSubtitles = true) else this
 
     override suspend fun fetchFolders(folderPath: String?): List<Folder> =
         mediaService.fetchFolders(folderPath = folderPath).map { it.toFolder() }
 
-    override suspend fun fetchVideos(folderPath: String?): List<Video> =
-        mediaService.fetchVideos(folderPath = folderPath).mapAsync { mediaVideo ->
+    override suspend fun fetchVideos(folderPath: String?): List<Video> {
+        val burnedInPaths = burnedInSubtitlePaths.first()
+        return mediaService.fetchVideos(folderPath = folderPath).mapAsync { mediaVideo ->
             val mediaState = mediumStateDao.get(mediaVideo.uri.toString())
-            mediaVideo.toVideo(mediaState = mediaState)
+            mediaVideo.toVideo(mediaState = mediaState).markBurnedIn(burnedInPaths)
         }
+    }
 
     override fun observePlaybackHistory(): Flow<List<Video>> = combine(
         mediaService.observeVideos(),
@@ -105,6 +119,7 @@ class LocalMediaRepository(
         val mediaState = mediaStateDeferred.await()
 
         return@coroutineScope mediaVideo.toVideo(mediaState = mediaState)
+            .markBurnedIn(burnedInSubtitlePaths.first())
     }
 
     override suspend fun getVideoState(uri: String): VideoState? =
@@ -197,6 +212,13 @@ class LocalMediaRepository(
                     (subtitles + subtitleUri).distinct(),
                 ),
             )
+        }
+    }
+
+    override suspend fun removeExternalSubtitleFromMedium(uri: String, subtitleUri: Uri) {
+        mediumStateDao.update(uri = uri) { state ->
+            val subtitles = UriListConverter.fromStringToList(state.externalSubs)
+            state.copy(externalSubs = UriListConverter.fromListToString(subtitles - subtitleUri))
         }
     }
 
