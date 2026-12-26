@@ -187,6 +187,46 @@ internal fun MediaItem.isMpegProgramStream(context: Context): Boolean =
         "video/mp2p",
     )
 
+// Media3 cannot read these containers (RealMedia, ASF) or drops the older video and audio formats
+// they usually hold (DivX 3, WMV, MJPEG in AVI; Sorenson and VP6 in FLV; Theora in Ogg).
+private val legacyContainerMimeTypes = setOf(
+    "application/vnd.rn-realmedia",
+    "application/vnd.rn-realmedia-vbr",
+    "video/vnd.rn-realvideo",
+    "video/x-pn-realvideo",
+    "video/avi",
+    "video/x-msvideo",
+    "video/x-ms-wmv",
+    "video/x-ms-asf",
+    "video/x-flv",
+    "video/ogg",
+)
+
+private val legacyContainerExtensions = setOf(
+    "rm",
+    "rmvb",
+    "avi",
+    "divx",
+    "wmv",
+    "asf",
+    "flv",
+    "ogv",
+)
+
+internal fun MediaItem.isLegacyContainer(context: Context): Boolean {
+    val extension = localConfiguration?.uri?.lastPathSegment
+        ?.substringAfterLast(
+            '.',
+            missingDelimiterValue = "",
+        )?.lowercase()
+    return extension in legacyContainerExtensions ||
+        containerMimeType(context) in legacyContainerMimeTypes
+}
+
+/** Whether the automatic decoder mode should open this item with the FFmpeg reader first. */
+internal fun MediaItem.prefersFfmpegReader(context: Context): Boolean =
+    isMpegProgramStream(context) || isLegacyContainer(context)
+
 // The standard readers preserve embedded TX3G and WebVTT in software mode.
 internal fun MediaItem.requiresStandardReaderForSoftware(context: Context): Boolean =
     containerMimeType(context) in listOf(

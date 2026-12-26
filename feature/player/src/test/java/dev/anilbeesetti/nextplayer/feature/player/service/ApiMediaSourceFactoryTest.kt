@@ -75,6 +75,36 @@ class ApiMediaSourceFactoryTest {
     }
 
     @Test
+    fun automaticModePrefersFfmpegReaderForLegacyContainers() {
+        val context = RuntimeEnvironment.getApplication()
+        for (extension in listOf(
+            "rm",
+            "rmvb",
+            "avi",
+            "wmv",
+            "asf",
+            "flv",
+            "ogv",
+            "vob",
+        )) {
+            assertTrue(MediaItem.fromUri("file:///video.$extension").prefersFfmpegReader(context))
+        }
+        for (extension in listOf(
+            "mp4",
+            "webm",
+            "mkv",
+            "ts",
+        )) {
+            assertFalse(MediaItem.fromUri("file:///video.$extension").prefersFfmpegReader(context))
+        }
+        assertTrue(
+            MediaItem.Builder().setUri("content://media/external/file/1")
+                .setMimeType("application/vnd.rn-realmedia-vbr").build()
+                .prefersFfmpegReader(context),
+        )
+    }
+
+    @Test
     fun sidecarParserFailureDoesNotMatchThePrimarySource() {
         val video = Uri.parse("https://example.test/video.mp4")
         val audio = Uri.parse("https://example.test/external.mka")

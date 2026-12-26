@@ -1858,7 +1858,7 @@ class PlayerService : MediaSessionService() {
                 val subtitleSpeed =
                     mediaItem.mediaMetadata.subtitleSpeed ?: videoState?.subtitleSpeed
 
-                val preferProgramStreamReader = mediaItem.prefersProgramStreamReader()
+                val preferFfmpegReader = mediaItem.prefersAutomaticFfmpegReader()
 
                 mediaItem.buildUpon().apply {
                     setSubtitleConfigurations(existingSubConfigurations + subConfigurations)
@@ -1878,7 +1878,7 @@ class PlayerService : MediaSessionService() {
                                 videoDecoderMode = mediaItem.mediaMetadata.videoDecoderMode,
                                 audioDecoderMode = mediaItem.mediaMetadata.audioDecoderMode,
                                 ffmpegExtraction = mediaItem.mediaMetadata.ffmpegExtraction ||
-                                    preferProgramStreamReader,
+                                    preferFfmpegReader,
                             )
                         }.build(),
                     )
@@ -2180,13 +2180,18 @@ class PlayerService : MediaSessionService() {
         (mediaMetadata.videoDecoderMode ?: DecoderMode.AUTO) == DecoderMode.AUTO &&
             isMpegProgramStream(this@PlayerService)
 
+    // Older containers such as RMVB, AVI and FLV hold formats only the FFmpeg reader exposes.
+    private fun MediaItem.prefersAutomaticFfmpegReader(): Boolean =
+        (mediaMetadata.videoDecoderMode ?: DecoderMode.AUTO) == DecoderMode.AUTO &&
+            prefersFfmpegReader(this@PlayerService)
+
     private fun MediaItem.withServiceVideoDecoder(mode: DecoderMode): MediaItem = withVideoDecoder(
         mode,
         useFfmpegForSoftware = !ffmpegReaderFailed &&
             (usesFfmpegExtractor || !requiresStandardReaderForSoftware(this@PlayerService)),
         // The standard PS reader can misidentify DVD LPCM as AC-3.
         useFfmpegForAuto = !ffmpegReaderFailed &&
-            (mediaMetadata.ffmpegExtraction || isMpegProgramStream(this@PlayerService)),
+            (mediaMetadata.ffmpegExtraction || prefersFfmpegReader(this@PlayerService)),
     )
 
     private fun reloadSource(item: MediaItem) {
