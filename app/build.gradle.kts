@@ -57,6 +57,16 @@ android {
             applicationIdSuffix = ".release"
             matchingFallbacks.add("release")
         }
+
+        // Next Player J7mod: a release build that installs beside Next Player. It is signed with
+        // the repository's debug key so every build can update the last one.
+        create("j7mod") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            applicationIdSuffix = ".j7mod"
+            versionNameSuffix = "-j7mod"
+            matchingFallbacks.add("release")
+        }
     }
 
     signingConfigs {

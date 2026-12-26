@@ -17,5 +17,8 @@ git -C ../nextlib apply "$PWD/tools/nextlib-patches/0001-legacy-codecs.patch"
 ./gradlew :app:assembleDebug -PnextlibPath=../nextlib
 ```
 
+The `Custom build` workflow builds the `j7mod` build type (a release build signed with the
+repository debug key) and publishes it as a GitHub release.
+
 The first build compiles FFmpeg for four ABIs, which needs the Android NDK and CMake versions
 named in nextlib's catalog, plus `ninja`, `nasm`, `gperf`, `meson` and `pkg-config`.

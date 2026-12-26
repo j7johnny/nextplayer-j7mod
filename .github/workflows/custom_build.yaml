@@ -1,6 +1,7 @@
 name: Custom build
 
-# Builds the app against nextlib with the patches in tools/nextlib-patches.
+# Builds Next Player J7mod against nextlib with the patches in tools/nextlib-patches and
+# publishes the APKs as a GitHub release.
 on:
   workflow_dispatch:
   push:
@@ -10,9 +11,12 @@ concurrency:
   group: custom-build-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build:
-    name: Build debug APKs with patched nextlib
+    name: Build and release Next Player J7mod
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -52,22 +56,36 @@ jobs:
         with:
           validate-wrappers: true
 
-      - name: Build debug APKs
-        run: ./gradlew :app:assembleDebug -PnextlibPath=../nextlib
+      - name: Build release APKs
+        run: ./gradlew :app:assembleJ7mod -PnextlibPath=../nextlib
 
-      - name: Upload arm64-v8a APK
+      - name: Name APKs
+        run: |
+          version=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)-j7mod
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          cd app/build/outputs/apk/j7mod
+          mv app-arm64-v8a-j7mod.apk "nextplayer-j7mod-$version-arm64-v8a.apk"
+          mv app-universal-j7mod.apk "nextplayer-j7mod-$version-universal.apk"
+
+      - name: Upload APKs
         uses: actions/upload-artifact@v7
         with:
-          name: nextplayer-custom-arm64-v8a-debug.apk
-          path: ./app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+          name: nextplayer-j7mod-apks
+          path: app/build/outputs/apk/j7mod/nextplayer-j7mod-*.apk
 
-      - name: Upload universal APK
-        uses: actions/upload-artifact@v7
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v3
         with:
-          name: nextplayer-custom-universal-debug.apk
-          path: ./app/build/outputs/apk/debug/app-universal-debug.apk
+          tag_name: j7mod-${{ github.run_number }}
+          name: Next Player J7mod ${{ env.VERSION }} (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          body: |
+            Next Player J7mod built from ${{ github.sha }}.
+            Install nextplayer-j7mod-*-arm64-v8a.apk on 64-bit ARM phones, or the universal APK on any device.
+          files: app/build/outputs/apk/j7mod/nextplayer-j7mod-*.apk
 
       - name: Run local tests
         env:
           JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2
-        run: ./gradlew :core:media:test :feature:player:test -PnextlibPath=../nextlib
+        run: ./gradlew :core:common:test :core:media:test :feature:player:test -PnextlibPath=../nextlib
