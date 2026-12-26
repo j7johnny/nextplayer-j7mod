@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Process
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.view.Display
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
@@ -68,6 +69,7 @@ import dev.anilbeesetti.nextplayer.core.common.di.DiQualifiers
 import dev.anilbeesetti.nextplayer.core.common.extensions.getFilenameFromUri
 import dev.anilbeesetti.nextplayer.core.common.extensions.getLocalSubtitles
 import dev.anilbeesetti.nextplayer.core.common.extensions.getPath
+import dev.anilbeesetti.nextplayer.core.common.extensions.getTreeDocumentSubtitles
 import dev.anilbeesetti.nextplayer.core.data.repository.MediaRepository
 import dev.anilbeesetti.nextplayer.core.data.repository.PreferencesRepository
 import dev.anilbeesetti.nextplayer.core.media.network.NetworkUri
@@ -1812,7 +1814,18 @@ class PlayerService : MediaSessionService() {
                             .getOrDefault(defaultValue = false)
                     }
                 }
-                val localSubs = if (!isNetwork) {
+                // Videos from folders picked in the folder picker are read through its grant.
+                val treeSubs = if (!isNetwork && DocumentsContract.isTreeUri(uri)) {
+                    getTreeDocumentSubtitles(
+                        videoUri = uri,
+                        excludeSubsList = externalSubs,
+                    )
+                } else {
+                    emptyList()
+                }
+                val localSubs = if (treeSubs.isNotEmpty()) {
+                    treeSubs
+                } else if (!isNetwork) {
                     (videoState?.path ?: getPath(uri = uri))?.let {
                         File(it).getLocalSubtitles(
                             context = this@PlayerService,
