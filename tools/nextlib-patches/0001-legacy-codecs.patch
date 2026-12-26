@@ -1,0 +1,334 @@
+From 0d4ac346a48cbe5ddf87e1df1d460929156a3e74 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 11:06:20 +0000
+Subject: [PATCH] Decode older formats such as RMVB, DivX 3, WMV and FLV
+
+Enable FFmpeg's RealVideo/RealAudio, MS-MPEG4, WMV/WMA, Flash, QuickTime,
+MJPEG, Theora and ADPCM decoders. The extractor names these formats with
+video/x-nextlib-<decoder> and audio/x-nextlib-<decoder> MIME types, and
+passes their codec data, block alignment and bits per coded sample to the
+decoders.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ffmpeg/setup.sh                               |  4 ++
+ media3ext/src/main/cpp/ffaudio.cpp            | 12 +++--
+ media3ext/src/main/cpp/ffextractor.cpp        | 46 +++++++++++++++++--
+ .../ffdecoder/FfmpegAudioDecoder.java         | 23 ++++++++--
+ .../media3ext/ffdecoder/FfmpegLibrary.java    | 37 ++++++++++++++-
+ .../FfmpegProgressiveMediaExtractor.kt        | 16 ++++++-
+ .../ffdecoder/FfmpegVideoDecoder.java         |  5 +-
+ 7 files changed, 126 insertions(+), 17 deletions(-)
+
+diff --git a/ffmpeg/setup.sh b/ffmpeg/setup.sh
+index 87e58f3..773a1b6 100755
+--- a/ffmpeg/setup.sh
++++ b/ffmpeg/setup.sh
+@@ -26,6 +26,10 @@ MBEDTLS_DIR=$SOURCES_DIR/mbedtls-$MBEDTLS_VERSION
+ ANDROID_ABIS="x86 x86_64 armeabi-v7a arm64-v8a"
+ ANDROID_PLATFORM=21
+ ENABLED_DECODERS="vorbis opus flac alac pcm_mulaw pcm_alaw pcm_dvd wmav2 mp2 mp3 amrnb amrwb aac ac3 eac3 dca mlp truehd h264 hevc mpeg1video mpeg2video mpeg4 wmv2 vp8 vp9 libdav1d pgssub dvdsub dvbsub"
++# Older formats that were once widespread (RealMedia, DivX 3, WMV/WMA, Flash video, QuickTime,
++# camera MJPEG, Theora). They decode in software only, through the FFmpeg extractor.
++LEGACY_DECODERS="rv10 rv20 rv30 rv40 cook ra_144 ra_288 sipr atrac3 msmpeg4v1 msmpeg4v2 msmpeg4v3 wmv1 wmv3 vc1 wmav1 wmapro flv vp6 vp6f vp6a nellymoser adpcm_swf adpcm_ms adpcm_ima_wav svq1 svq3 theora mjpeg cinepak"
++ENABLED_DECODERS="$ENABLED_DECODERS $LEGACY_DECODERS"
+ JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || sysctl -n hw.physicalcpu 2>/dev/null || echo 4)
+ 
+ # Gradle supplies these; standalone callers use the same pinned versions.
+diff --git a/media3ext/src/main/cpp/ffaudio.cpp b/media3ext/src/main/cpp/ffaudio.cpp
+index 97764c5..2e8e75d 100644
+--- a/media3ext/src/main/cpp/ffaudio.cpp
++++ b/media3ext/src/main/cpp/ffaudio.cpp
+@@ -41,7 +41,8 @@ static jmethodID growOutputBufferMethod;
+  */
+ AVCodecContext *createContext(JNIEnv *env, AVCodec *codec, jbyteArray extraData,
+                               jboolean outputFloat, jint rawSampleRate,
+-                              jint rawChannelCount, jint bitRate, jint blockAlign);
++                              jint rawChannelCount, jint bitRate, jint blockAlign,
++                              jint bitsPerCodedSample = 0);
+ 
+ /**
+  * Decodes the packet into the output buffer, returning the number of bytes
+@@ -76,7 +77,8 @@ uint8_t *GrowOutputBufferCallback::operator()(int requiredSize) const {
+ 
+ AVCodecContext *createContext(JNIEnv *env, AVCodec *codec, jbyteArray extraData,
+                               jboolean outputFloat, jint rawSampleRate,
+-                              jint rawChannelCount, jint bitRate, jint blockAlign) {
++                              jint rawChannelCount, jint bitRate, jint blockAlign,
++                              jint bitsPerCodedSample) {
+     AVCodecContext *context = avcodec_alloc_context3(codec);
+     if (!context) {
+         LOGE("Failed to allocate context.");
+@@ -103,6 +105,7 @@ AVCodecContext *createContext(JNIEnv *env, AVCodec *codec, jbyteArray extraData,
+     }
+     if (bitRate > 0) context->bit_rate = bitRate;
+     if (blockAlign > 0) context->block_align = blockAlign;
++    if (bitsPerCodedSample > 0) context->bits_per_coded_sample = bitsPerCodedSample;
+     context->err_recognition = AV_EF_IGNORE_ERR;
+     int result = avcodec_open2(context, codec, nullptr);
+     if (result < 0) {
+@@ -219,7 +222,8 @@ Java_io_github_anilbeesetti_nextlib_media3ext_ffdecoder_FfmpegAudioDecoder_ffmpe
+                                                                         jbyteArray extra_data,
+                                                                         jboolean output_float,
+                                                                         jint raw_sample_rate,
+-                                                                        jint raw_channel_count, jint bit_rate, jint block_align) {
++                                                                        jint raw_channel_count, jint bit_rate, jint block_align,
++                                                                        jint bits_per_coded_sample) {
+     AVCodec *codec = getCodecByName(env, codec_name);
+     if (!codec) {
+         LOGE("Codec not found.");
+@@ -228,7 +232,7 @@ Java_io_github_anilbeesetti_nextlib_media3ext_ffdecoder_FfmpegAudioDecoder_ffmpe
+     jclass clazz = env->FindClass("io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegAudioDecoder");
+     growOutputBufferMethod = env->GetMethodID(clazz, "growOutputBuffer","(Landroidx/media3/decoder/SimpleDecoderOutputBuffer;I)Ljava/nio/ByteBuffer;");
+     return (jlong) createContext(env, codec, extra_data, output_float, raw_sample_rate,
+-                                 raw_channel_count, bit_rate, block_align);
++                                 raw_channel_count, bit_rate, block_align, bits_per_coded_sample);
+ }
+ 
+ extern "C"
+diff --git a/media3ext/src/main/cpp/ffextractor.cpp b/media3ext/src/main/cpp/ffextractor.cpp
+index 31d23a7..52b6643 100644
+--- a/media3ext/src/main/cpp/ffextractor.cpp
++++ b/media3ext/src/main/cpp/ffextractor.cpp
+@@ -141,6 +141,44 @@ int normalizePcmPacket(AVPacket *packet, const AVCodecParameters *params) {
+     return 0;
+ }
+ 
++// Media3 has no MIME types for these formats. The suffix is the FFmpeg decoder name, which
++// FfmpegLibrary.getCodecName reads back.
++const char *legacyMime(AVCodecID id) {
++    switch (id) {
++        case AV_CODEC_ID_RV10: return "video/x-nextlib-rv10";
++        case AV_CODEC_ID_RV20: return "video/x-nextlib-rv20";
++        case AV_CODEC_ID_RV30: return "video/x-nextlib-rv30";
++        case AV_CODEC_ID_RV40: return "video/x-nextlib-rv40";
++        case AV_CODEC_ID_MSMPEG4V1: return "video/x-nextlib-msmpeg4v1";
++        case AV_CODEC_ID_MSMPEG4V2: return "video/x-nextlib-msmpeg4v2";
++        case AV_CODEC_ID_MSMPEG4V3: return "video/x-nextlib-msmpeg4";
++        case AV_CODEC_ID_WMV1: return "video/x-nextlib-wmv1";
++        case AV_CODEC_ID_WMV3: return "video/x-nextlib-wmv3";
++        case AV_CODEC_ID_VC1: return "video/x-nextlib-vc1";
++        case AV_CODEC_ID_FLV1: return "video/x-nextlib-flv";
++        case AV_CODEC_ID_VP6: return "video/x-nextlib-vp6";
++        case AV_CODEC_ID_VP6F: return "video/x-nextlib-vp6f";
++        case AV_CODEC_ID_VP6A: return "video/x-nextlib-vp6a";
++        case AV_CODEC_ID_SVQ1: return "video/x-nextlib-svq1";
++        case AV_CODEC_ID_SVQ3: return "video/x-nextlib-svq3";
++        case AV_CODEC_ID_THEORA: return "video/x-nextlib-theora";
++        case AV_CODEC_ID_MJPEG: return "video/x-nextlib-mjpeg";
++        case AV_CODEC_ID_CINEPAK: return "video/x-nextlib-cinepak";
++        case AV_CODEC_ID_COOK: return "audio/x-nextlib-cook";
++        case AV_CODEC_ID_RA_144: return "audio/x-nextlib-real_144";
++        case AV_CODEC_ID_RA_288: return "audio/x-nextlib-real_288";
++        case AV_CODEC_ID_SIPR: return "audio/x-nextlib-sipr";
++        case AV_CODEC_ID_ATRAC3: return "audio/x-nextlib-atrac3";
++        case AV_CODEC_ID_WMAV1: return "audio/x-nextlib-wmav1";
++        case AV_CODEC_ID_WMAPRO: return "audio/x-nextlib-wmapro";
++        case AV_CODEC_ID_NELLYMOSER: return "audio/x-nextlib-nellymoser";
++        case AV_CODEC_ID_ADPCM_SWF: return "audio/x-nextlib-adpcm_swf";
++        case AV_CODEC_ID_ADPCM_MS: return "audio/x-nextlib-adpcm_ms";
++        case AV_CODEC_ID_ADPCM_IMA_WAV: return "audio/x-nextlib-adpcm_ima_wav";
++        default: return nullptr;
++    }
++}
++
+ const char *mime(AVCodecID id) {
+     switch (id) {
+         case AV_CODEC_ID_H263: return "video/3gpp";
+@@ -178,7 +216,9 @@ const char *mime(AVCodecID id) {
+         case AV_CODEC_ID_HDMV_PGS_SUBTITLE: return "application/pgs";
+         case AV_CODEC_ID_DVD_SUBTITLE: return "application/vobsub";
+         case AV_CODEC_ID_DVB_SUBTITLE: return "application/dvbsubs";
+-        default: return pcmEncoding(id) != -1 ? "audio/raw" : nullptr;
++        default:
++            if (const char *legacy = legacyMime(id)) return legacy;
++            return pcmEncoding(id) != -1 ? "audio/raw" : nullptr;
+     }
+ }
+ 
+@@ -370,7 +410,7 @@ Java_io_github_anilbeesetti_nextlib_media3ext_ffdecoder_FfmpegProgressiveMediaEx
+     d->readInput = env->GetMethodID(cls, "readInput", "([BI)I");
+     d->seekInput = env->GetMethodID(cls, "seekInput", "(J)J");
+     d->sample = env->GetMethodID(cls, "onSample", "(IJJI[B[B)V");
+-    jmethodID track = env->GetMethodID(cls, "onTrack", "(ILjava/lang/String;IIIIIIII[BLjava/lang/String;)V");
++    jmethodID track = env->GetMethodID(cls, "onTrack", "(ILjava/lang/String;IIIIIIIII[BLjava/lang/String;)V");
+     jmethodID videoFormat = env->GetMethodID(cls, "onVideoFormat", "(IIFIIIII[B)V");
+     jmethodID ended = env->GetMethodID(cls, "onTracksEnded", "(JZ)V");
+     env->DeleteLocalRef(cls);
+@@ -456,7 +496,7 @@ Java_io_github_anilbeesetti_nextlib_media3ext_ffdecoder_FfmpegProgressiveMediaEx
+                             ((stream->disposition & AV_DISPOSITION_DEFAULT) ? 1 : 0) |
+                             ((stream->disposition & AV_DISPOSITION_FORCED) ? 2 : 0),
+                             p->bit_rate > 0 && p->bit_rate <= INT32_MAX ? static_cast<jint>(p->bit_rate) : -1,
+-                            p->block_align, extra, lang);
++                            p->block_align, p->bits_per_coded_sample, extra, lang);
+         if (p->codec_type == AVMEDIA_TYPE_VIDEO && !env->ExceptionCheck()) {
+             const AVPacketSideData *matrix = av_packet_side_data_get(p->coded_side_data,
+                 p->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+diff --git a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegAudioDecoder.java b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegAudioDecoder.java
+index 1b8e051..2ee423a 100644
+--- a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegAudioDecoder.java
++++ b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegAudioDecoder.java
+@@ -56,11 +56,22 @@ final class FfmpegAudioDecoder
+     extraData = getExtraData(format.sampleMimeType, format.initializationData);
+     encoding = outputFloat ? C.ENCODING_PCM_FLOAT : C.ENCODING_PCM_16BIT;
+     outputBufferSize = outputFloat ? INITIAL_OUTPUT_BUFFER_SIZE_32BIT : INITIAL_OUTPUT_BUFFER_SIZE_16BIT;
++    int blockAlign = 0;
++    int bitsPerCodedSample = 0;
++    if (format.initializationData.size() > 1) {
++      byte[] codecParameters = format.initializationData.get(1);
++      if ("wmav2".equals(codecName) && codecParameters.length == 4) {
++        blockAlign = ByteBuffer.wrap(codecParameters).getInt();
++      } else if (FfmpegLibrary.isLegacyMimeType(format.sampleMimeType)
++          && codecParameters.length == 8) {
++        ByteBuffer parameters = ByteBuffer.wrap(codecParameters);
++        blockAlign = parameters.getInt();
++        bitsPerCodedSample = parameters.getInt();
++      }
++    }
+     nativeContext =
+         ffmpegInitialize(codecName, extraData, outputFloat, format.sampleRate, format.channelCount,
+-            format.averageBitrate, "wmav2".equals(codecName) && format.initializationData.size() > 1
+-                && format.initializationData.get(1).length == 4
+-                ? ByteBuffer.wrap(format.initializationData.get(1)).getInt() : 0);
++            format.averageBitrate, blockAlign, bitsPerCodedSample);
+     if (nativeContext == 0) {
+       throw new FfmpegDecoderException("Initialization failed.");
+     }
+@@ -179,7 +190,8 @@ final class FfmpegAudioDecoder
+       case MimeTypes.AUDIO_ALAC -> getAlacExtraData(initializationData);
+       case MimeTypes.AUDIO_VORBIS -> getVorbisExtraData(initializationData);
+       // Other codecs do not require extra data.
+-      default -> null;
++      default -> FfmpegLibrary.isLegacyMimeType(mimeType) && initializationData.get(0).length > 0
++          ? initializationData.get(0) : null;
+     };
+   }
+ 
+@@ -221,7 +233,8 @@ final class FfmpegAudioDecoder
+       int rawSampleRate,
+       int rawChannelCount,
+       int bitRate,
+-      int blockAlign);
++      int blockAlign,
++      int bitsPerCodedSample);
+ 
+   private native int ffmpegDecode(
+       long context, ByteBuffer inputData, int inputSize, SimpleDecoderOutputBuffer decoderOutputBuffer, ByteBuffer outputData, int outputSize);
+diff --git a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegLibrary.java b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegLibrary.java
+index f6d2ee4..c7e0207 100644
+--- a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegLibrary.java
++++ b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegLibrary.java
+@@ -7,6 +7,9 @@ import androidx.media3.common.MimeTypes;
+ import androidx.media3.common.util.LibraryLoader;
+ import androidx.media3.common.util.Log;
+ import androidx.media3.common.util.UnstableApi;
++import java.util.Arrays;
++import java.util.HashSet;
++import java.util.Set;
+ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+ 
+ /** Configures and queries the underlying native library. */
+@@ -132,10 +135,42 @@ public final class FfmpegLibrary {
+       case MimeTypes.APPLICATION_PGS -> "pgssub";
+       case MimeTypes.APPLICATION_VOBSUB -> "dvdsub";
+       case MimeTypes.APPLICATION_DVBSUBS -> "dvbsub";
+-      default -> null;
++      default -> getLegacyCodecName(mimeType);
+     };
+   }
+ 
++  /** FFmpeg decoders for older formats that Media3 has no MIME type for. */
++  private static final Set<String> LEGACY_DECODERS = new HashSet<>(Arrays.asList(
++      "rv10", "rv20", "rv30", "rv40", "msmpeg4v1", "msmpeg4v2", "msmpeg4", "wmv1", "wmv3",
++      "vc1", "flv", "vp6", "vp6f", "vp6a", "svq1", "svq3", "theora", "mjpeg", "cinepak",
++      "cook", "real_144", "real_288", "sipr", "atrac3", "wmav1", "wmapro", "nellymoser",
++      "adpcm_swf", "adpcm_ms", "adpcm_ima_wav"));
++
++  private static final String LEGACY_VIDEO_MIME_PREFIX = "video/x-nextlib-";
++  private static final String LEGACY_AUDIO_MIME_PREFIX = "audio/x-nextlib-";
++
++  /**
++   * Returns whether the MIME type names an older format that the FFmpeg extractor exposes with the
++   * FFmpeg decoder name, such as {@code video/x-nextlib-rv40} for RealVideo 4.
++   */
++  /* package */ static boolean isLegacyMimeType(@Nullable String mimeType) {
++    return getLegacyCodecName(mimeType) != null;
++  }
++
++  @Nullable
++  private static String getLegacyCodecName(@Nullable String mimeType) {
++    if (mimeType == null) return null;
++    String codecName;
++    if (mimeType.startsWith(LEGACY_VIDEO_MIME_PREFIX)) {
++      codecName = mimeType.substring(LEGACY_VIDEO_MIME_PREFIX.length());
++    } else if (mimeType.startsWith(LEGACY_AUDIO_MIME_PREFIX)) {
++      codecName = mimeType.substring(LEGACY_AUDIO_MIME_PREFIX.length());
++    } else {
++      return null;
++    }
++    return LEGACY_DECODERS.contains(codecName) ? codecName : null;
++  }
++
+   private static native String ffmpegGetVersion();
+ 
+   private static native int ffmpegGetInputBufferPaddingSize();
+diff --git a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegProgressiveMediaExtractor.kt b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegProgressiveMediaExtractor.kt
+index 63c31b8..6666e61 100644
+--- a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegProgressiveMediaExtractor.kt
++++ b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegProgressiveMediaExtractor.kt
+@@ -113,7 +113,7 @@ internal class FfmpegProgressiveMediaExtractor(
+         return if (position == -1L) source.length else source.seek(position)
+     }
+ 
+-    private fun onTrack(index: Int, mime: String, width: Int, height: Int, channels: Int, sampleRate: Int, pcmEncoding: Int, selectionFlags: Int, bitRate: Int, blockAlign: Int, extra: ByteArray, language: String?) {
++    private fun onTrack(index: Int, mime: String, width: Int, height: Int, channels: Int, sampleRate: Int, pcmEncoding: Int, selectionFlags: Int, bitRate: Int, blockAlign: Int, bitsPerCodedSample: Int, extra: ByteArray, language: String?) {
+         if (mime == MimeTypes.AUDIO_AAC && extra.isEmpty()) {
+             addAdtsTrack(index, selectionFlags, bitRate, language)
+             return
+@@ -168,7 +168,12 @@ internal class FfmpegProgressiveMediaExtractor(
+                 if (extra.size < 36) throw IOException("Truncated ALAC configuration")
+                 listOf(extra.copyOfRange(extra.size - 24, extra.size))
+             }
+-            else -> initializationData
++            // Older formats keep the container's codec data, block alignment and bits per sample.
++            else -> if (FfmpegLibrary.isLegacyMimeType(mime)) {
++                legacyInitialization(extra, blockAlign, bitsPerCodedSample)
++            } else {
++                initializationData
++            }
+         }
+         if (pcmEncoding != -1) format.setPcmEncoding(pcmEncoding)
+         val type = when {
+@@ -306,6 +311,13 @@ internal fun annexB(bytes: ByteArray, lengthSize: Int): ByteArray {
+ }
+ 
+ /** The two Vorbis decoder headers inside FFmpeg's three-header Xiph private data. */
++/**
++ * Initialization data for formats named by [FfmpegLibrary.isLegacyMimeType]: the codec extra data
++ * (possibly empty), then the block alignment and bits per coded sample as big-endian integers.
++ */
++internal fun legacyInitialization(extra: ByteArray, blockAlign: Int, bitsPerCodedSample: Int): List<ByteArray> =
++    listOf(extra, java.nio.ByteBuffer.allocate(8).putInt(blockAlign).putInt(bitsPerCodedSample).array())
++
+ internal fun vorbisInitialization(extra: ByteArray): List<ByteArray> {
+     if (extra.firstOrNull() != 2.toByte()) throw IOException("Invalid Vorbis private data")
+     var offset = 1
+diff --git a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegVideoDecoder.java b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegVideoDecoder.java
+index e23ccca..b0abdf7 100644
+--- a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegVideoDecoder.java
++++ b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegVideoDecoder.java
+@@ -116,8 +116,9 @@ final class FfmpegVideoDecoder extends
+                 return initializationData.get(0);
+             }
+             default -> {
+-                // Other codecs do not require extra data.
+-                return null;
++                // Older formats pass the container's codec data as is; other codecs need none.
++                byte[] extraData = initializationData.get(0);
++                return FfmpegLibrary.isLegacyMimeType(mimeType) && extraData.length > 0 ? extraData : null;
+             }
+         }
+     }
+-- 
+2.43.0
+
