@@ -67,6 +67,7 @@ class LocalMediaOperationsService(private val context: Context) : MediaOperation
 
     override suspend fun deleteMedia(uris: List<Uri>, permanently: Boolean): Boolean =
         withContext(Dispatchers.IO) {
+            if (uris.any { it.isDirectScanDocument }) return@withContext false
             return@withContext if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 if (permanently) deleteMediaR(uris = uris) else trashMediaR(uris = uris)
             } else {
@@ -75,6 +76,7 @@ class LocalMediaOperationsService(private val context: Context) : MediaOperation
         }
 
     override suspend fun restoreMedia(uris: List<Uri>): Boolean = withContext(Dispatchers.IO) {
+        if (uris.any { it.isDirectScanDocument }) return@withContext false
         return@withContext Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             trashMediaR(
                 uris = uris,
@@ -83,7 +85,7 @@ class LocalMediaOperationsService(private val context: Context) : MediaOperation
     }
 
     override suspend fun renameMedia(uri: Uri, to: String): Boolean = withContext(Dispatchers.IO) {
-        if (!to.isValidFileName()) return@withContext false
+        if (!to.isValidFileName() || uri.isDirectScanDocument) return@withContext false
         return@withContext if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             renameMediaR(
                 uri = uri,
@@ -112,10 +114,20 @@ class LocalMediaOperationsService(private val context: Context) : MediaOperation
         activity.startActivity(intent)
     }
 
-    override suspend fun moveMedia(targets: Map<Uri, File>): Map<Uri, File?> = moveMedia(
-        targets = targets,
-        onMoveCommitted = null,
-    )
+    override suspend fun moveMedia(targets: Map<Uri, File>): Map<Uri, File?> {
+        val (directScanTargets, mediaStoreTargets) = targets.entries.partition {
+            it.key.isDirectScanDocument
+        }
+        return moveMedia(
+            targets = mediaStoreTargets.associate { it.key to it.value },
+            onMoveCommitted = null,
+        ) + directScanTargets.associate { it.key to null }
+    }
+
+    // Folders scanned directly are only granted read access, and MediaStore requests reject
+    // their document URIs, which would otherwise read as already deleted or renamed.
+    private val Uri.isDirectScanDocument: Boolean
+        get() = authority == EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY
 
     /**
      * The internal callback is a deterministic synchronization seam for commit-boundary tests.

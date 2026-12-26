@@ -58,6 +58,22 @@ class MediaLibraryPreferencesViewModel(
             is MediaLibraryPreferencesUiEvent.UpdateNewVideoThreshold -> updateNewVideoThreshold(
                 action.days,
             )
+
+            is MediaLibraryPreferencesUiEvent.AddDirectScanFolder -> updateDirectScanFolders {
+                if (action.treeUri in it) it else it + action.treeUri
+            }
+
+            is MediaLibraryPreferencesUiEvent.RemoveDirectScanFolder -> updateDirectScanFolders {
+                it - action.treeUri
+            }
+        }
+    }
+
+    private fun updateDirectScanFolders(transform: (List<String>) -> List<String>) {
+        viewModelScope.launch {
+            preferencesRepository.updateApplicationPreferences {
+                it.copy(directScanFolders = transform(it.directScanFolders))
+            }
         }
     }
 
@@ -113,4 +129,8 @@ sealed interface MediaLibraryPreferencesUiEvent {
     data class SetWatchHistoryEnabled(val enabled: Boolean) : MediaLibraryPreferencesUiEvent
     data object ToggleIncludeNetworkWatchHistory : MediaLibraryPreferencesUiEvent
     data class UpdateNewVideoThreshold(val days: Int) : MediaLibraryPreferencesUiEvent
+
+    /** Adds a folder (a document tree URI with a persisted read grant) to scan directly. */
+    data class AddDirectScanFolder(val treeUri: String) : MediaLibraryPreferencesUiEvent
+    data class RemoveDirectScanFolder(val treeUri: String) : MediaLibraryPreferencesUiEvent
 }

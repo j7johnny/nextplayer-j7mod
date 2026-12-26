@@ -653,4 +653,9 @@
         <item quantity="one">%d video lined up</item>
         <item quantity="other">%d videos lined up</item>
     </plurals>
+    <string name="direct_scan_folders">Folders that ignore .nomedia</string>
+    <string name="direct_scan_folders_desc">Videos here appear in Next Player but stay hidden from galleries and other apps. RMVB and other files that Android does not index are listed too.</string>
+    <string name="add_direct_scan_folder">Add folder</string>
+    <string name="remove_direct_scan_folder">Stop scanning this folder?</string>
+    <string name="direct_scan_folder_unsupported">Choose a folder on the device storage, an SD card or a USB drive</string>
 </resources>

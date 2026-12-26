@@ -13,6 +13,8 @@ data class ApplicationPreferences(
     val isHistoryPaused: Boolean = false,
     val includeNetworkWatchHistory: Boolean = true,
     val excludeFolders: List<String> = emptyList(),
+    // Folders the user picked (document tree URIs) to scan directly, ignoring any .nomedia file.
+    val directScanFolders: List<String> = emptyList(),
     val mediaViewMode: MediaViewMode = MediaViewMode.FOLDERS,
     val mediaLayoutMode: MediaLayoutMode = MediaLayoutMode.LIST,
 

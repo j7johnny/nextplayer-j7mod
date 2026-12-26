@@ -12,7 +12,6 @@ import android.util.LruCache
 import androidx.annotation.RequiresApi
 import dev.anilbeesetti.nextplayer.core.common.di.DiQualifiers
 import dev.anilbeesetti.nextplayer.core.common.extensions.VIDEO_COLLECTION_URI
-import dev.anilbeesetti.nextplayer.core.common.extensions.prettyName
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
@@ -43,7 +42,8 @@ import org.koin.core.annotation.Single
  * - Videos are fetched recursively from the specified folder path
  * - Folders are derived from video parent directories
  */
-@Single
+// LibraryMediaService is the app's MediaService; it adds folders scanned directly to these results.
+@Single(binds = [])
 class MediaStoreMediaService(
     private val context: Context,
     @Named(DiQualifiers.APPLICATION_SCOPE) private val applicationScope: CoroutineScope,
@@ -205,26 +205,7 @@ class MediaStoreMediaService(
         message?.startsWith("Volume ") == true && message?.endsWith(" not found") == true
 
     override suspend fun fetchFolders(folderPath: String?): List<MediaFolder> =
-        withContext(ioDispatcher) {
-            val videos = fetchVideos(folderPath = folderPath)
-
-            val videosByFolder = videos.groupBy { File(it.path).parentFile }
-
-            return@withContext videosByFolder.mapNotNull { (folder, folderVideos) ->
-                folder?.let {
-                    MediaFolder(
-                        path = it.path,
-                        name = it.prettyName,
-                        dateModified =
-                            folderVideos.maxOfOrNull { video -> video.dateModified } ?: 0L,
-                        totalSize = folderVideos.sumOf { video -> video.size },
-                        totalDuration = folderVideos.sumOf { video -> video.duration },
-                        videosCount = folderVideos.size,
-                        foldersCount = 0,
-                    )
-                }
-            }
-        }
+        withContext(ioDispatcher) { fetchVideos(folderPath = folderPath).toMediaFolders() }
 
     override suspend fun fetchVideos(folderPath: String?): List<MediaVideo> =
         withContext(ioDispatcher) { queryVideos(folderPath = folderPath) }
@@ -253,31 +234,11 @@ class MediaStoreMediaService(
         val folderFile = File(path)
         if (!folderFile.exists()) return@withContext null
 
-        val allVideos = fetchVideos(folderPath = path)
-        if (allVideos.isEmpty()) return@withContext null
-
-        val directVideos = allVideos.filter { File(it.path).parent == path }
-        val directSubfolders = allVideos
-            .mapNotNull { video ->
-                File(video.path).parentFile?.walkUp()?.firstOrNull { it.parent == path }
-            }
-            .distinctBy { it.path }
-
-        return@withContext MediaFolder(
-            path = folderFile.path,
-            name = folderFile.prettyName,
-            dateModified = allVideos.maxOfOrNull { it.dateModified } ?: folderFile.lastModified(),
-            totalSize = allVideos.sumOf { it.size },
-            totalDuration = allVideos.sumOf { it.duration },
-            videosCount = directVideos.size,
-            foldersCount = directSubfolders.size,
+        return@withContext fetchVideos(folderPath = path).toMediaFolder(
+            path = path,
+            fallbackDateModified = folderFile.lastModified(),
         )
     }
-
-    /**
-     * Walks up the directory tree from this file's parent to the root.
-     */
-    private fun File.walkUp() = generateSequence(seed = parentFile) { it.parentFile }
 
     @RequiresApi(Build.VERSION_CODES.R)
     private fun queryTrashVideos(): List<MediaVideo> {

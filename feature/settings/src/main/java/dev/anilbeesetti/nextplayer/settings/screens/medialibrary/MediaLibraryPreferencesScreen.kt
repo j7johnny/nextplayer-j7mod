@@ -1,5 +1,11 @@
 package dev.anilbeesetti.nextplayer.settings.screens.medialibrary
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,21 +19,28 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.anilbeesetti.nextplayer.core.media.services.EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY
+import dev.anilbeesetti.nextplayer.core.media.services.externalStorageDocumentPath
 import dev.anilbeesetti.nextplayer.core.model.ThumbnailGenerationStrategy
 import dev.anilbeesetti.nextplayer.core.ui.R
+import dev.anilbeesetti.nextplayer.core.ui.components.CancelButton
 import dev.anilbeesetti.nextplayer.core.ui.components.ClickablePreferenceItem
 import dev.anilbeesetti.nextplayer.core.ui.components.ListSectionTitle
+import dev.anilbeesetti.nextplayer.core.ui.components.NextDialog
 import dev.anilbeesetti.nextplayer.core.ui.components.NextTopAppBar
 import dev.anilbeesetti.nextplayer.core.ui.components.PreferenceSlider
 import dev.anilbeesetti.nextplayer.core.ui.components.PreferenceSwitch
@@ -62,6 +75,27 @@ private fun MediaLibraryPreferencesScreenContent(
 ) {
     val preferences = state.preferences
     var enableHistoryConfirmation by rememberSaveable { mutableStateOf<Boolean?>(value = null) }
+    var folderToRemove by rememberSaveable { mutableStateOf<String?>(value = null) }
+    val context = LocalContext.current
+    val pickDirectScanFolder = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri == null) return@rememberLauncherForActivityResult
+        if (treeUri.authority != EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY) {
+            Toast.makeText(
+                context,
+                R.string.direct_scan_folder_unsupported,
+                Toast.LENGTH_LONG,
+            ).show()
+            return@rememberLauncherForActivityResult
+        }
+        // Keep read access after restarts; the folder's .nomedia file is left untouched.
+        context.contentResolver.takePersistableUriPermission(
+            treeUri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        )
+        onAction(MediaLibraryPreferencesUiEvent.AddDirectScanFolder(treeUri.toString()))
+    }
 
     val focusState = rememberRestorableFocusState()
 
@@ -162,6 +196,38 @@ private fun MediaLibraryPreferencesScreenContent(
                 )
             }
 
+            ListSectionTitle(text = stringResource(id = R.string.direct_scan_folders))
+            Column(
+                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+            ) {
+                preferences.directScanFolders.forEachIndexed { index, treeUri ->
+                    val path = directScanFolderPath(treeUri)
+                    ClickablePreferenceItem(
+                        modifier = Modifier.restorableFocusItem(
+                            state = focusState,
+                            key = "direct_scan_folder_$treeUri",
+                        ),
+                        title = path?.substringAfterLast('/') ?: treeUri,
+                        description = path,
+                        icon = NextIcons.Folder,
+                        onClick = { folderToRemove = treeUri },
+                        isFirstItem = index == 0,
+                    )
+                }
+                ClickablePreferenceItem(
+                    modifier = Modifier.restorableFocusItem(
+                        state = focusState,
+                        key = "add_direct_scan_folder",
+                    ),
+                    title = stringResource(id = R.string.add_direct_scan_folder),
+                    description = stringResource(id = R.string.direct_scan_folders_desc),
+                    icon = NextIcons.Add,
+                    onClick = { pickDirectScanFolder.launch(null) },
+                    isFirstItem = preferences.directScanFolders.isEmpty(),
+                    isLastItem = true,
+                )
+            }
+
             ListSectionTitle(text = stringResource(id = R.string.history))
             Column(
                 verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
@@ -225,6 +291,29 @@ private fun MediaLibraryPreferencesScreenContent(
         }
     }
 
+    folderToRemove?.let { treeUri ->
+        NextDialog(
+            onDismissRequest = { folderToRemove = null },
+            title = { Text(text = stringResource(id = R.string.remove_direct_scan_folder)) },
+            content = { Text(text = directScanFolderPath(treeUri) ?: treeUri) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            context.contentResolver.releasePersistableUriPermission(
+                                Uri.parse(treeUri),
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                            )
+                        }
+                        onAction(MediaLibraryPreferencesUiEvent.RemoveDirectScanFolder(treeUri))
+                        folderToRemove = null
+                    },
+                ) { Text(text = stringResource(id = R.string.remove)) }
+            },
+            dismissButton = { CancelButton(onClick = { folderToRemove = null }) },
+        )
+    }
+
     enableHistoryConfirmation?.let { enableHistory ->
         WatchHistoryConfirmationDialog(
             enableHistory = enableHistory,
@@ -238,6 +327,10 @@ private fun MediaLibraryPreferencesScreenContent(
         )
     }
 }
+
+private fun directScanFolderPath(treeUri: String): String? = runCatching {
+    externalStorageDocumentPath(DocumentsContract.getTreeDocumentId(Uri.parse(treeUri)))
+}.getOrNull()
 
 @PreviewLightDark
 @Composable
