@@ -1,4 +1,4 @@
-From 889bf752d08da346f5cd7b2cb60fda33672e1599 Mon Sep 17 00:00:00 2001
+From f3029801bc7b871717f5925c2fc9c1408ed5fb51 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 11:06:20 +0000
 Subject: [PATCH] Decode older formats such as RMVB, DivX 3, WMV and FLV
@@ -17,9 +17,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  media3ext/src/main/cpp/ffextractor.cpp        | 48 +++++++++++++++++--
  .../ffdecoder/FfmpegAudioDecoder.java         | 23 +++++++--
  .../media3ext/ffdecoder/FfmpegLibrary.java    | 37 +++++++++++++-
- .../FfmpegProgressiveMediaExtractor.kt        | 16 ++++++-
+ .../FfmpegProgressiveMediaExtractor.kt        | 32 +++++++++++--
  .../ffdecoder/FfmpegVideoDecoder.java         |  5 +-
- 8 files changed, 128 insertions(+), 19 deletions(-)
+ 8 files changed, 143 insertions(+), 20 deletions(-)
 
 diff --git a/ffmpeg/setup.sh b/ffmpeg/setup.sh
 index 87e58f3..773a1b6 100755
@@ -296,11 +296,36 @@ index f6d2ee4..c7e0207 100644
  
    private static native int ffmpegGetInputBufferPaddingSize();
 diff --git a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegProgressiveMediaExtractor.kt b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegProgressiveMediaExtractor.kt
-index 63c31b8..6666e61 100644
+index 63c31b8..4da19dc 100644
 --- a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegProgressiveMediaExtractor.kt
 +++ b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegProgressiveMediaExtractor.kt
-@@ -113,7 +113,7 @@ internal class FfmpegProgressiveMediaExtractor(
-         return if (position == -1L) source.length else source.seek(position)
+@@ -32,6 +32,7 @@ import java.util.Locale
+ import java.io.ByteArrayOutputStream
+ import java.io.IOException
+ import java.io.InterruptedIOException
++import androidx.media3.datasource.DataSourceException
+ 
+ @UnstableApi
+ internal class FfmpegProgressiveMediaExtractor(
+@@ -110,10 +111,23 @@ internal class FfmpegProgressiveMediaExtractor(
+ 
+     private fun seekInput(position: Long): Long {
+         if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+-        return if (position == -1L) source.length else source.seek(position)
++        if (position == -1L) return source.length
++        // Some demuxers (RealMedia's index, for one) seek past the end of cut or damaged files.
++        // Report that to FFmpeg as a failed seek so it can carry on without that data.
++        val length = source.length
++        if (length != C.LENGTH_UNSET.toLong() && position > length) return -1L
++        val previous = source.position
++        return try {
++            source.seek(position)
++        } catch (e: IOException) {
++            if (!DataSourceException.isCausedByPositionOutOfRange(e)) throw e
++            // Reopen where FFmpeg still expects to read.
++            source.seek(previous)
++            -1L
++        }
      }
  
 -    private fun onTrack(index: Int, mime: String, width: Int, height: Int, channels: Int, sampleRate: Int, pcmEncoding: Int, selectionFlags: Int, bitRate: Int, blockAlign: Int, extra: ByteArray, language: String?) {
@@ -308,7 +333,7 @@ index 63c31b8..6666e61 100644
          if (mime == MimeTypes.AUDIO_AAC && extra.isEmpty()) {
              addAdtsTrack(index, selectionFlags, bitRate, language)
              return
-@@ -168,7 +168,12 @@ internal class FfmpegProgressiveMediaExtractor(
+@@ -168,7 +182,12 @@ internal class FfmpegProgressiveMediaExtractor(
                  if (extra.size < 36) throw IOException("Truncated ALAC configuration")
                  listOf(extra.copyOfRange(extra.size - 24, extra.size))
              }
@@ -322,7 +347,7 @@ index 63c31b8..6666e61 100644
          }
          if (pcmEncoding != -1) format.setPcmEncoding(pcmEncoding)
          val type = when {
-@@ -306,6 +311,13 @@ internal fun annexB(bytes: ByteArray, lengthSize: Int): ByteArray {
+@@ -306,6 +325,13 @@ internal fun annexB(bytes: ByteArray, lengthSize: Int): ByteArray {
  }
  
  /** The two Vorbis decoder headers inside FFmpeg's three-header Xiph private data. */

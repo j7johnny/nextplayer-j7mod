@@ -13,7 +13,7 @@ on:
         required: false
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'j7mod-7' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'j7mod-8' }}
 
 permissions:
   contents: read
@@ -41,7 +41,7 @@ jobs:
             -p '*universal.apk' -D work
           cd work/samples
           base=https://samples.ffmpeg.org
-          for f in real/VC-RV40/spygames-2MB.rmvb real/VC-RV40/test.rmvb \
+          for f in real/VC-RV40/spygames-2MB.rmvb real/VC-RV40/test.rmvb real/VC-RV40/Sample.rmvb \
                    real/VC-RV40/Abyss_DVDRIP_RV9_FR.rmvb real/VC-RV40/20040506.rm; do
             curl -fsSL --retry 3 -o "$(basename "$f")" "$base/$f" || echo "missing $f"
           done
