@@ -33,7 +33,7 @@ for f in "$work"/samples/*; do
     if adb shell pidof "$pkg" > /dev/null; then state=alive; else state=GONE; fi
     adb logcat -d -b main,system,crash > "$work/logs/${name}-${mode}.log"
     crash=$(grep -c "FATAL EXCEPTION\|Fatal signal\|backtrace:" "$work/logs/${name}-${mode}.log")
-    playback=$(adb shell dumpsys media_session | grep -o "state=PlaybackState {state=[0-9]*, position=[0-9]*" | head -1)
+    playback=$(adb shell dumpsys media_session | grep -o "PlaybackState {[^}]*" | head -1 | cut -c1-120)
     echo "$name $mode: $state, crash lines: $crash, $playback" | tee -a "$summary"
     log="$work/logs/${name}-${mode}.log"
     echo "----- crashes ($name $mode)"

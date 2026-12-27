@@ -13,7 +13,7 @@ on:
         required: false
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'j7mod-5' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'j7mod-6' }}
 
 permissions:
   contents: read
