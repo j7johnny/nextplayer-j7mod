@@ -1,4 +1,4 @@
-From 0d4ac346a48cbe5ddf87e1df1d460929156a3e74 Mon Sep 17 00:00:00 2001
+From 790ae325d453b1841895e8884a1f4c204ecd7caa Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 11:06:20 +0000
 Subject: [PATCH] Decode older formats such as RMVB, DivX 3, WMV and FLV
@@ -12,13 +12,14 @@ decoders.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  ffmpeg/setup.sh                               |  4 ++
+ media3ext/consumer-rules.pro                  |  2 +-
  media3ext/src/main/cpp/ffaudio.cpp            | 12 +++--
  media3ext/src/main/cpp/ffextractor.cpp        | 46 +++++++++++++++++--
  .../ffdecoder/FfmpegAudioDecoder.java         | 23 ++++++++--
  .../media3ext/ffdecoder/FfmpegLibrary.java    | 37 ++++++++++++++-
  .../FfmpegProgressiveMediaExtractor.kt        | 16 ++++++-
  .../ffdecoder/FfmpegVideoDecoder.java         |  5 +-
- 7 files changed, 126 insertions(+), 17 deletions(-)
+ 8 files changed, 127 insertions(+), 18 deletions(-)
 
 diff --git a/ffmpeg/setup.sh b/ffmpeg/setup.sh
 index 87e58f3..773a1b6 100755
@@ -35,6 +36,19 @@ index 87e58f3..773a1b6 100755
  JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || sysctl -n hw.physicalcpu 2>/dev/null || echo 4)
  
  # Gradle supplies these; standalone callers use the same pinned versions.
+diff --git a/media3ext/consumer-rules.pro b/media3ext/consumer-rules.pro
+index c5f3e01..17bc275 100644
+--- a/media3ext/consumer-rules.pro
++++ b/media3ext/consumer-rules.pro
+@@ -16,7 +16,7 @@
+     private int readInput(byte[], int);
+     private long seekInput(long);
+   private void onSample(int, long, long, int, byte[], byte[]);
+-    private void onTrack(int, java.lang.String, int, int, int, int, int, int, int, int, byte[], java.lang.String);
++    private void onTrack(int, java.lang.String, int, int, int, int, int, int, int, int, int, byte[], java.lang.String);
+     private void onVideoFormat(int, int, float, int, int, int, int, int, byte[]);
+     private void onTracksEnded(long, boolean);
+     private void onFont(byte[]);
 diff --git a/media3ext/src/main/cpp/ffaudio.cpp b/media3ext/src/main/cpp/ffaudio.cpp
 index 97764c5..2e8e75d 100644
 --- a/media3ext/src/main/cpp/ffaudio.cpp
