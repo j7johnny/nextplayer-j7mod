@@ -21,9 +21,17 @@ import org.koin.core.annotation.Single
 class LibraryMediaService(
     private val mediaStore: MediaStoreMediaService,
     private val directFolders: DirectFolderVideoSource,
+    private val unindexed: UnindexedVideoSource,
     @Named(DiQualifiers.IO_DISPATCHER) private val ioDispatcher: CoroutineDispatcher,
 ) : MediaService {
     private val subtitles = SubtitlePresence()
+
+    // Videos MediaStore does not list as video: picked folders first, then RMVB and the like.
+    private val extraVideos: Flow<List<MediaVideo>> = combine(
+        directFolders.videos,
+        unindexed.videos,
+    ) { direct, other -> direct.mergeWith(subtitles.mark(other)) }
+        .flowOn(ioDispatcher)
 
     override fun observeFolders(folderPath: String?): Flow<List<MediaFolder>> =
         observeVideos(folderPath).map { it.toMediaFolders() }
@@ -40,8 +48,8 @@ class LibraryMediaService(
 
     override fun observeVideoUris(): Flow<Set<String>> = combine(
         mediaStore.observeVideoUris(),
-        directFolders.videos,
-    ) { uris, directVideos -> uris + directVideos.map { it.uri.toString() } }
+        extraVideos,
+    ) { uris, extra -> uris + extra.map { it.uri.toString() } }
         .distinctUntilChanged()
 
     override fun observeTrashVideos(): Flow<List<MediaVideo>> = mediaStore.observeTrashVideos()
@@ -52,13 +60,17 @@ class LibraryMediaService(
     override suspend fun fetchVideos(folderPath: String?): List<MediaVideo> =
         withContext(ioDispatcher) {
             subtitles.mark(mediaStore.fetchVideos(folderPath)).mergeWith(
-                directFolders.videos.first().under(folderPath),
+                extraVideos.first().under(folderPath),
             )
         }
 
     override suspend fun findVideo(uri: Uri): MediaVideo? =
         if (uri.authority == EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY) {
             directFolders.findVideo(uri)
+        } else if (UnindexedVideoSource.isFileUri(uri)) {
+            unindexed.findVideo(uri)?.let { video ->
+                withContext(ioDispatcher) { subtitles.mark(listOf(video)).first() }
+            }
         } else {
             mediaStore.findVideo(uri)?.let { video ->
                 withContext(ioDispatcher) { subtitles.mark(listOf(video)).first() }
@@ -66,7 +78,7 @@ class LibraryMediaService(
         }
 
     override suspend fun findFolder(path: String): MediaFolder? =
-        mediaStore.findFolder(path)?.takeIf { directFolders.videos.first().under(path).isEmpty() }
+        mediaStore.findFolder(path)?.takeIf { extraVideos.first().under(path).isEmpty() }
             ?: fetchVideos(path).toMediaFolder(
                 path = path,
                 fallbackDateModified = 0L,
@@ -77,8 +89,8 @@ class LibraryMediaService(
         folderPath: String?,
     ): Flow<List<MediaVideo>> = combine(
         mediaStoreVideos,
-        directFolders.videos,
-    ) { indexed, direct -> subtitles.mark(indexed).mergeWith(direct.under(folderPath)) }
+        extraVideos,
+    ) { indexed, extra -> subtitles.mark(indexed).mergeWith(extra.under(folderPath)) }
         .flowOn(ioDispatcher)
         .distinctUntilChanged()
 

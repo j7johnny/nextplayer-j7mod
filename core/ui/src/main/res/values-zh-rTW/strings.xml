@@ -589,6 +589,8 @@
     <string name="add_direct_scan_folder">新增資料夾</string>
     <string name="remove_direct_scan_folder">不再掃描這個資料夾？</string>
     <string name="direct_scan_folder_unsupported">請選擇手機儲存空間、SD 卡或 USB 隨身碟裡的資料夾</string>
+    <string name="show_unindexed_videos">顯示 RMVB 等系統沒列出的影片</string>
+    <string name="show_unindexed_videos_desc">需要「所有檔案存取權」。含 .nomedia 的資料夾仍會隱藏，要看請在上方加入資料夾。</string>
     <string name="subtitle_file_label">字幕</string>
     <string name="burned_in_subtitles_label">內嵌字幕</string>
     <string name="mark_burned_in_subtitles">標記為畫面內嵌字幕</string>

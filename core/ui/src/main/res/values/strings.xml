@@ -658,6 +658,8 @@
     <string name="add_direct_scan_folder">Add folder</string>
     <string name="remove_direct_scan_folder">Stop scanning this folder?</string>
     <string name="direct_scan_folder_unsupported">Choose a folder on the device storage, an SD card or a USB drive</string>
+    <string name="show_unindexed_videos">Show RMVB and other unlisted videos</string>
+    <string name="show_unindexed_videos_desc">Needs access to all files. Folders with a .nomedia file stay hidden; add those above to see them.</string>
     <string name="subtitle_file_label">Subtitles</string>
     <string name="burned_in_subtitles_label">Burned-in subs</string>
     <string name="mark_burned_in_subtitles">Mark burned-in subtitles</string>

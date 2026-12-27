@@ -10,7 +10,7 @@ private const val PRIMARY_VOLUME_PATH = "/storage/emulated/0"
 private const val HOME_ROOT = "home"
 
 // Video files Android does not always classify as video, such as RealMedia ("application/...").
-private val videoExtensions = setOf(
+internal val videoExtensions = setOf(
     "3gp",
     "asf",
     "avi",

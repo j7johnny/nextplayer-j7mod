@@ -1,8 +1,11 @@
 package dev.anilbeesetti.nextplayer.settings.screens.medialibrary
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +27,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -34,6 +38,7 @@ import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.anilbeesetti.nextplayer.core.media.services.EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY
+import dev.anilbeesetti.nextplayer.core.media.services.UnindexedVideoSource
 import dev.anilbeesetti.nextplayer.core.media.services.externalStorageDocumentPath
 import dev.anilbeesetti.nextplayer.core.model.ThumbnailGenerationStrategy
 import dev.anilbeesetti.nextplayer.core.ui.R
@@ -104,6 +109,13 @@ private fun MediaLibraryPreferencesScreenContent(
         }
         onAction(MediaLibraryPreferencesUiEvent.AddDirectScanFolder(treeUri.toString()))
     }
+
+    var allFilesAccess by remember {
+        mutableStateOf(UnindexedVideoSource.hasAllFilesAccess(context))
+    }
+    val openAllFilesAccess = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { allFilesAccess = UnindexedVideoSource.hasAllFilesAccess(context) }
 
     val focusState = rememberRestorableFocusState()
 
@@ -232,6 +244,37 @@ private fun MediaLibraryPreferencesScreenContent(
                     icon = NextIcons.Add,
                     onClick = { pickDirectScanFolder.launch(null) },
                     isFirstItem = preferences.directScanFolders.isEmpty(),
+                    isLastItem = true,
+                )
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                PreferenceSwitch(
+                    modifier = Modifier.restorableFocusItem(
+                        state = focusState,
+                        key = "unindexed_videos",
+                    ),
+                    title = stringResource(id = R.string.show_unindexed_videos),
+                    description = stringResource(id = R.string.show_unindexed_videos_desc),
+                    icon = NextIcons.Video,
+                    isChecked = allFilesAccess,
+                    onClick = {
+                        val appPage = Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.fromParts(
+                                "package",
+                                context.packageName,
+                                null,
+                            ),
+                        )
+                        val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                        try {
+                            openAllFilesAccess.launch(appPage)
+                        } catch (_: ActivityNotFoundException) {
+                            openAllFilesAccess.launch(fallback)
+                        }
+                    },
+                    isFirstItem = true,
                     isLastItem = true,
                 )
             }

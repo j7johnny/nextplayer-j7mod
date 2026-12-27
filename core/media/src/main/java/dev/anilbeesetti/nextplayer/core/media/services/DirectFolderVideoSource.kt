@@ -5,11 +5,9 @@ import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
-import android.util.LruCache
 import dev.anilbeesetti.nextplayer.core.common.di.DiQualifiers
 import dev.anilbeesetti.nextplayer.core.common.extensions.isSubtitleForVideo
 import dev.anilbeesetti.nextplayer.core.datastore.datasource.AppPreferencesDataSource
-import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -42,10 +40,7 @@ class DirectFolderVideoSource(
     @Named(DiQualifiers.APPLICATION_SCOPE) applicationScope: CoroutineScope,
     @Named(DiQualifiers.IO_DISPATCHER) private val ioDispatcher: CoroutineDispatcher,
 ) {
-    private data class MetadataKey(val uri: Uri, val size: Long, val modified: Long)
-    private data class VideoMetadata(val duration: Long, val width: Int, val height: Int)
-
-    private val metadataCache = LruCache<MetadataKey, VideoMetadata>(512)
+    private val metadataProbe = VideoMetadataProbe(context)
     private val rescans = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
 
     /** Videos in every picked folder and its subfolders; emitted again once durations are read. */
@@ -193,46 +188,9 @@ class DirectFolderVideoSource(
     }
 
     private val MediaVideo.needsMetadata: Boolean
-        get() = duration <= 0 || width <= 0 || height <= 0
+        get() = metadataProbe.needsMetadata(this)
 
-    private fun MediaVideo.withMetadata(): MediaVideo {
-        val key = MetadataKey(
-            uri,
-            size,
-            dateModified,
-        )
-        val metadata = metadataCache.get(key) ?: probeMetadata(key) ?: return this
-        return copy(
-            duration = metadata.duration,
-            width = metadata.width,
-            height = metadata.height,
-        )
-    }
-
-    private fun probeMetadata(key: MetadataKey): VideoMetadata? = try {
-        context.contentResolver.openFileDescriptor(
-            key.uri,
-            "r",
-        )?.use { descriptor ->
-            val info = MediaInfoBuilder().from(descriptor).build() ?: return@use null
-            try {
-                VideoMetadata(
-                    duration = info.duration.coerceAtLeast(0),
-                    width = info.videoStream?.frameWidth ?: 0,
-                    height = info.videoStream?.frameHeight ?: 0,
-                ).also {
-                    metadataCache.put(
-                        key,
-                        it,
-                    )
-                }
-            } finally {
-                info.release()
-            }
-        }
-    } catch (_: Exception) {
-        null
-    }
+    private fun MediaVideo.withMetadata(): MediaVideo = metadataProbe.withMetadata(this)
 
     private companion object {
         val PROJECTION = arrayOf(

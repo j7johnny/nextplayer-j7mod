@@ -17,6 +17,7 @@ import dev.anilbeesetti.nextplayer.core.database.dao.MediumStateDao
 import dev.anilbeesetti.nextplayer.core.database.dao.PlaylistDao
 import dev.anilbeesetti.nextplayer.core.media.services.DirectFolderVideoSource
 import dev.anilbeesetti.nextplayer.core.media.services.MediaService
+import dev.anilbeesetti.nextplayer.core.media.services.UnindexedVideoSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +37,7 @@ class LocalMediaSynchronizer(
     private val imageLoader: ImageLoader,
     private val mediaService: MediaService,
     private val directFolders: DirectFolderVideoSource,
+    private val unindexed: UnindexedVideoSource,
     @Named(DiQualifiers.APPLICATION_SCOPE) private val applicationScope: CoroutineScope,
     private val context: Context,
 ) : MediaSynchronizer {
@@ -44,6 +46,7 @@ class LocalMediaSynchronizer(
 
     override suspend fun refresh(path: String?): Boolean {
         directFolders.rescan()
+        unindexed.rescan()
         return path?.let {
             context.scanPaths(paths = listOf(element = path))
         }
