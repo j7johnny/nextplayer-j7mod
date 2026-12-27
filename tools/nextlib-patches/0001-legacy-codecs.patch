@@ -1,4 +1,4 @@
-From 790ae325d453b1841895e8884a1f4c204ecd7caa Mon Sep 17 00:00:00 2001
+From 889bf752d08da346f5cd7b2cb60fda33672e1599 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 11:06:20 +0000
 Subject: [PATCH] Decode older formats such as RMVB, DivX 3, WMV and FLV
@@ -14,12 +14,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ffmpeg/setup.sh                               |  4 ++
  media3ext/consumer-rules.pro                  |  2 +-
  media3ext/src/main/cpp/ffaudio.cpp            | 12 +++--
- media3ext/src/main/cpp/ffextractor.cpp        | 46 +++++++++++++++++--
- .../ffdecoder/FfmpegAudioDecoder.java         | 23 ++++++++--
- .../media3ext/ffdecoder/FfmpegLibrary.java    | 37 ++++++++++++++-
+ media3ext/src/main/cpp/ffextractor.cpp        | 48 +++++++++++++++++--
+ .../ffdecoder/FfmpegAudioDecoder.java         | 23 +++++++--
+ .../media3ext/ffdecoder/FfmpegLibrary.java    | 37 +++++++++++++-
  .../FfmpegProgressiveMediaExtractor.kt        | 16 ++++++-
  .../ffdecoder/FfmpegVideoDecoder.java         |  5 +-
- 8 files changed, 127 insertions(+), 18 deletions(-)
+ 8 files changed, 128 insertions(+), 19 deletions(-)
 
 diff --git a/ffmpeg/setup.sh b/ffmpeg/setup.sh
 index 87e58f3..773a1b6 100755
@@ -101,7 +101,7 @@ index 97764c5..2e8e75d 100644
  
  extern "C"
 diff --git a/media3ext/src/main/cpp/ffextractor.cpp b/media3ext/src/main/cpp/ffextractor.cpp
-index 31d23a7..52b6643 100644
+index 31d23a7..88ca375 100644
 --- a/media3ext/src/main/cpp/ffextractor.cpp
 +++ b/media3ext/src/main/cpp/ffextractor.cpp
 @@ -141,6 +141,44 @@ int normalizePcmPacket(AVPacket *packet, const AVCodecParameters *params) {
@@ -169,6 +169,15 @@ index 31d23a7..52b6643 100644
      jmethodID videoFormat = env->GetMethodID(cls, "onVideoFormat", "(IIFIIIII[B)V");
      jmethodID ended = env->GetMethodID(cls, "onTracksEnded", "(JZ)V");
      env->DeleteLocalRef(cls);
+@@ -390,7 +430,7 @@ Java_io_github_anilbeesetti_nextlib_media3ext_ffdecoder_FfmpegProgressiveMediaEx
+     d->format->max_streams = 128;
+     AVDictionary *options = nullptr;
+     // Only self-contained containers; no playlists or demuxer-created external network/file reads.
+-    av_dict_set(&options, "format_whitelist", "mov,matroska,webm,mpeg,mpegts,avi,asf,flv,ogg,wav,aiff,au,mp3,aac,flac,h264,hevc,ivf", 0);
++    av_dict_set(&options, "format_whitelist", "mov,matroska,webm,mpeg,mpegts,avi,asf,flv,ogg,rm,wav,aiff,au,mp3,aac,flac,h264,hevc,ivf", 0);
+     av_dict_set(&options, "protocol_whitelist", "none", 0);
+     int result = avformat_open_input(&d->format, nullptr, nullptr, &options);
+     av_dict_free(&options);
 @@ -456,7 +496,7 @@ Java_io_github_anilbeesetti_nextlib_media3ext_ffdecoder_FfmpegProgressiveMediaEx
                              ((stream->disposition & AV_DISPOSITION_DEFAULT) ? 1 : 0) |
                              ((stream->disposition & AV_DISPOSITION_FORCED) ? 2 : 0),
