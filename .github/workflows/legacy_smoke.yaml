@@ -1,0 +1,65 @@
+name: Legacy format smoke test
+
+# Installs a released APK on an emulator, opens real RealMedia/AVI samples
+# and keeps the logs, so crashes can be read without a phone.
+on:
+  push:
+    branches:
+      - smoke/**
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release whose universal APK to test
+        required: false
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || 'j7mod-5' }}
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Download APK and samples
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p work/samples
+          gh release download "$RELEASE_TAG" -R "${{ github.repository }}" \
+            -p '*universal.apk' -D work
+          cd work/samples
+          base=https://samples.ffmpeg.org
+          for f in real/VC-RV40/spygames-2MB.rmvb real/VC-RV40/test.rmvb \
+                   real/VC-RV40/Abyss_DVDRIP_RV9_FR.rmvb real/VC-RV40/20040506.rm; do
+            curl -fsSL --retry 3 -o "$(basename "$f")" "$base/$f" || echo "missing $f"
+          done
+          ls -la
+
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/scripts/legacy_smoke.sh work
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: legacy-smoke-logs
+          path: work/logs
