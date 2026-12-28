@@ -9,6 +9,8 @@ data class CastMedia(
     val title: String? = null,
     val subtitles: List<CastSubtitle> = emptyList(),
     val activeSubtitleIds: Set<Long> = emptySet(),
+    // The Default Media Receiver plays from 0.5 to 2 times normal speed.
+    val playbackRate: Double = 1.0,
 )
 
 data class CastSubtitle(val id: Long, val url: String, val name: String?, val language: String?)
@@ -43,6 +45,7 @@ data class CastMediaStatus(
     val tracks: List<CastTrack>? = null,
     val activeTrackIds: Set<Long>? = null,
     val loadedMediaUrl: String? = null,
+    val playbackRate: Double? = null,
 )
 
 enum class CastPlaybackState { IDLE, BUFFERING, LOADING, PAUSED, PLAYING, UNKNOWN }

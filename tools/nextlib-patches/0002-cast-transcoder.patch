@@ -1,4 +1,4 @@
-From 1009d0cf94aa84c9d58fcfdce194c17e3b47233a Mon Sep 17 00:00:00 2001
+From cdc9b981ace303a8f2d0e9c90e08c2295dddc5d4 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 28 Dec 2026 13:01:24 +0000
 Subject: [PATCH] Re-encode legacy video for Cast receivers
@@ -12,11 +12,11 @@ MediaCodec and AAC encoders, and the MP4 muxer.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  ffmpeg/setup.sh                               |   5 +
- .../ffdecoder/FfmpegTranscoderTest.kt         | 135 ++++
+ .../ffdecoder/FfmpegTranscoderTest.kt         | 135 +++
  media3ext/src/main/cpp/CMakeLists.txt         |   3 +-
- media3ext/src/main/cpp/fftranscode.cpp        | 628 ++++++++++++++++++
- .../media3ext/ffdecoder/FfmpegTranscoder.kt   |  59 ++
- 5 files changed, 829 insertions(+), 1 deletion(-)
+ media3ext/src/main/cpp/fftranscode.cpp        | 776 ++++++++++++++++++
+ .../media3ext/ffdecoder/FfmpegTranscoder.kt   |  64 ++
+ 5 files changed, 982 insertions(+), 1 deletion(-)
  create mode 100644 media3ext/src/androidTest/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoderTest.kt
  create mode 100644 media3ext/src/main/cpp/fftranscode.cpp
  create mode 100644 media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoder.kt
@@ -39,7 +39,7 @@ index 773a1b6..e545db0 100755
      EXTRA_BUILD_CONFIGURATION_FLAGS=""
 diff --git a/media3ext/src/androidTest/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoderTest.kt b/media3ext/src/androidTest/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoderTest.kt
 new file mode 100644
-index 0000000..92e3a33
+index 0000000..dfac000
 --- /dev/null
 +++ b/media3ext/src/androidTest/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoderTest.kt
 @@ -0,0 +1,135 @@
@@ -70,14 +70,14 @@ index 0000000..92e3a33
 +        for (name in names) {
 +            val input = File(cacheDir, name)
 +            input.outputStream().use { out -> shellStream("cat $SAMPLES/$name").use { it.copyTo(out) } }
-+            for (startUs in listOf(0L, 5_000_000L)) {
-+                val output = File(cacheDir, "$name-$startUs.mp4")
++            for ((startUs, speed) in listOf(0L to 1f, 5_000_000L to 1f, 0L to 3f)) {
++                val output = File(cacheDir, "$name-$startUs-$speed.mp4")
 +                val started = System.nanoTime()
-+                Log.i(TAG, "$name from ${startUs / 1000} ms: starting")
++                Log.i(TAG, "$name from ${startUs / 1000} ms at ${speed}x: starting")
 +                var failure: Throwable? = null
 +                val worker = Thread {
 +                    try {
-+                        transcode(input, output, startUs)
++                        transcode(input, output, startUs, speed)
 +                    } catch (error: Throwable) {
 +                        failure = error
 +                    }
@@ -91,7 +91,7 @@ index 0000000..92e3a33
 +                )
 +                failure?.let { throw AssertionError("$name from ${startUs / 1000} ms", it) }
 +                val result = inspect(output)
-+                Log.i(TAG, "$name from ${startUs / 1000} ms: $result in ${"%.1f".format(seconds)} s")
++                Log.i(TAG, "$name from ${startUs / 1000} ms at ${speed}x: $result in ${"%.1f".format(seconds)} s")
 +                assertTrue("$name: $result", result.videoMime == MediaFormat.MIMETYPE_VIDEO_AVC)
 +                assertTrue("$name: $result", result.audioMime == MediaFormat.MIMETYPE_AUDIO_AAC)
 +                assertTrue("$name: $result", result.videoSamples >= 10)
@@ -100,9 +100,9 @@ index 0000000..92e3a33
 +        }
 +    }
 +
-+    private fun transcode(input: File, output: File, startUs: Long) {
++    private fun transcode(input: File, output: File, startUs: Long, speed: Float) {
 +        ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY).use { file ->
-+            FfmpegTranscoder.open(file, startUs).use { stream ->
++            FfmpegTranscoder.open(file, startUs, speed).use { stream ->
 +                Log.i(TAG, "${input.name}: transcoder open")
 +                output.outputStream().use { out ->
 +                    val buffer = ByteArray(64 * 1024)
@@ -194,15 +194,18 @@ index 3035483..b165e47 100644
  
 diff --git a/media3ext/src/main/cpp/fftranscode.cpp b/media3ext/src/main/cpp/fftranscode.cpp
 new file mode 100644
-index 0000000..5dede19
+index 0000000..9048e6c
 --- /dev/null
 +++ b/media3ext/src/main/cpp/fftranscode.cpp
-@@ -0,0 +1,628 @@
+@@ -0,0 +1,776 @@
 +// Transcodes a local file to fragmented MP4 (H.264 + AAC) for devices that cannot decode its
 +// formats, such as Chromecast with RealMedia. Output is pulled in chunks, so the caller can stream
 +// it over HTTP while it is produced. Timestamps start at zero from the requested start position.
++// A speed above 1 shortens the timeline: frames are timed closer together (some are dropped) and
++// the sound is sped up without raising its pitch.
 +#include <jni.h>
 +#include <algorithm>
++#include <cmath>
 +#include <cerrno>
 +#include <cstdint>
 +#include <cstring>
@@ -236,6 +239,114 @@ index 0000000..5dede19
 +constexpr int kMaxHeight = 1080;
 +constexpr int kAudioRate = 48000;
 +
++// Plays sound faster at the same pitch (WSOLA): overlapping slices of the input are taken from
++// further apart than they are laid down, each one picked near its nominal place where its start
++// best matches the end of the slice before it, then cross-faded.
++class TempoStretcher {
++public:
++    void init(int channels, double speed) {
++        channels_ = channels;
++        hop_ = kOverlap * speed;
++        input_.assign(channels, {});
++        output_.assign(channels, {});
++        fade_.resize(kOverlap);
++        for (int i = 0; i < kOverlap; i++) {
++            fade_[i] = static_cast<float>(0.5 - 0.5 * cos(M_PI * (i + 0.5) / kOverlap));
++        }
++    }
++
++    void push(float *const *planes, int count) {
++        for (int c = 0; c < channels_; c++) input_[c].insert(input_[c].end(), planes[c], planes[c] + count);
++        process(false);
++    }
++
++    void flush() { process(true); }
++
++    // Output made so far, per channel; the caller empties it.
++    std::vector<std::vector<float>> &output() { return output_; }
++
++private:
++    static constexpr int kOverlap = 960;  // 20 ms at 48 kHz
++    static constexpr int kSearch = 480;   // look 10 ms either side of the nominal place
++
++    int64_t end() const { return base_ + static_cast<int64_t>(input_[0].size()); }
++    float at(int c, int64_t index) const { return input_[c][static_cast<size_t>(index - base_)]; }
++
++    double match(int64_t candidate, int step) const {
++        double dot = 0, energy = 1e-9;
++        for (int i = 0; i < kOverlap; i += step) {
++            for (int c = 0; c < channels_; c++) {
++                float x = at(c, candidate + i);
++                dot += x * at(c, tail_ + i);
++                energy += x * x;
++            }
++        }
++        return dot / std::sqrt(energy);
++    }
++
++    void emit(int64_t from, int count, bool crossfade) {
++        for (int c = 0; c < channels_; c++) {
++            for (int i = 0; i < count; i++) {
++                float sample = at(c, from + i);
++                if (crossfade) sample = sample * fade_[i] + at(c, tail_ + i) * (1 - fade_[i]);
++                output_[c].push_back(sample);
++            }
++        }
++    }
++
++    void process(bool flushing) {
++        while (true) {
++            if (tail_ < 0) {
++                if (end() - base_ < 2 * kOverlap) break;
++                emit(base_, kOverlap, false);
++                tail_ = base_ + kOverlap;
++                nominal_ = static_cast<double>(base_) + hop_;
++                continue;
++            }
++            int64_t centre = static_cast<int64_t>(std::llround(nominal_));
++            int64_t lo = std::max(base_, centre - kSearch);
++            int64_t hi = centre + kSearch;
++            if (end() < hi + 2 * kOverlap || end() < tail_ + kOverlap) break;
++            // A coarse search, then a fine one around the best place.
++            int64_t best = lo;
++            double bestScore = -1e300;
++            for (int64_t q = lo; q <= hi; q += 4) {
++                double score = match(q, 4);
++                if (score > bestScore) bestScore = score, best = q;
++            }
++            int64_t coarse = best;
++            bestScore = -1e300;
++            for (int64_t q = std::max(lo, coarse - 3); q <= std::min(hi, coarse + 3); q++) {
++                double score = match(q, 1);
++                if (score > bestScore) bestScore = score, best = q;
++            }
++            emit(best, kOverlap, true);
++            tail_ = best + kOverlap;
++            nominal_ += hop_;
++            int64_t keep = std::min<int64_t>(tail_, std::llround(nominal_) - kSearch);
++            if (keep > base_) {
++                for (auto &channel : input_) channel.erase(channel.begin(), channel.begin() + (keep - base_));
++                base_ = keep;
++            }
++        }
++        if (flushing) {
++            // Whatever is left plays at normal speed; it is shorter than a slice.
++            int64_t from = tail_ < 0 ? base_ : tail_;
++            if (end() > from) emit(from, static_cast<int>(std::min<int64_t>(end() - from, kOverlap)), false);
++            for (auto &channel : input_) channel.clear();
++            base_ = end();
++            tail_ = -1;
++        }
++    }
++
++    int channels_ = 0;
++    double hop_ = kOverlap;
++    std::vector<std::vector<float>> input_, output_;
++    std::vector<float> fade_;
++    int64_t base_ = 0, tail_ = -1;
++    double nominal_ = 0;
++};
++
 +struct Transcoder {
 +    int fd = -1;
 +    AVFormatContext *in = nullptr;
@@ -253,6 +364,8 @@ index 0000000..5dede19
 +    int videoIndex = -1, audioIndex = -1;
 +    int scalerWidth = 0, scalerHeight = 0, scalerFormat = -1;
 +    int64_t startUs = 0;
++    double speed = 1;
++    TempoStretcher stretcher;
 +    int64_t lastVideoPts = AV_NOPTS_VALUE;
 +    int64_t nextAudioPts = AV_NOPTS_VALUE;
 +    std::vector<uint8_t> output;
@@ -489,7 +602,7 @@ index 0000000..5dede19
 +    av_dict_free(&options);
 +    if (result < 0) return fail(t, "Cannot start output", result);
 +    t->headerWritten = true;
-+    TLOG("Output started from %lld us", static_cast<long long>(t->startUs));
++    TLOG("Output started from %lld us at %.2fx", static_cast<long long>(t->startUs), t->speed);
 +    for (AVPacket *queued : t->waiting) {
 +        result = av_interleaved_write_frame(t->out, queued);
 +        av_packet_free(&queued);
@@ -547,6 +660,20 @@ index 0000000..5dede19
 +    AVRational timeBase = t->in->streams[t->videoIndex]->time_base;
 +    int64_t us = pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(pts, timeBase, AV_TIME_BASE_Q);
 +    if (us != AV_NOPTS_VALUE && us < t->startUs) return true;
++    int64_t outPts = us == AV_NOPTS_VALUE
++                     ? AV_NOPTS_VALUE
++                     : av_rescale_q(static_cast<int64_t>((us - t->startUs) / t->speed),
++                                    AV_TIME_BASE_Q, t->videoEncoder->time_base);
++    int64_t frameTicks = std::max<int64_t>(
++        1, av_rescale_q(1, av_inv_q(t->videoEncoder->framerate), t->videoEncoder->time_base));
++    if (outPts == AV_NOPTS_VALUE) {
++        outPts = t->lastVideoPts == AV_NOPTS_VALUE ? 0 : t->lastVideoPts + frameTicks;
++    }
++    // Sped up, frames come closer together than the source rate; keep no more than that rate.
++    if (t->speed > 1 && t->lastVideoPts != AV_NOPTS_VALUE &&
++        outPts - t->lastVideoPts < frameTicks * 9 / 10) {
++        return true;
++    }
 +    if (!t->scaler || t->scalerWidth != decoded->width || t->scalerHeight != decoded->height ||
 +        t->scalerFormat != decoded->format) {
 +        sws_freeContext(t->scaler);
@@ -564,13 +691,6 @@ index 0000000..5dede19
 +    if (result < 0) return fail(t, "Cannot scale video", result);
 +    sws_scale(t->scaler, decoded->data, decoded->linesize, 0, decoded->height,
 +              t->scaled->data, t->scaled->linesize);
-+    int64_t outPts = us == AV_NOPTS_VALUE
-+                     ? AV_NOPTS_VALUE
-+                     : av_rescale_q(us - t->startUs, AV_TIME_BASE_Q, t->videoEncoder->time_base);
-+    if (outPts == AV_NOPTS_VALUE) {
-+        outPts = t->lastVideoPts == AV_NOPTS_VALUE ? 0 : t->lastVideoPts +
-+            av_rescale_q(1, av_inv_q(t->videoEncoder->framerate), t->videoEncoder->time_base);
-+    }
 +    if (t->lastVideoPts != AV_NOPTS_VALUE && outPts <= t->lastVideoPts) outPts = t->lastVideoPts + 1;
 +    t->lastVideoPts = outPts;
 +    t->scaled->pts = outPts;
@@ -599,6 +719,30 @@ index 0000000..5dede19
 +    return true;
 +}
 +
++// Queues converted sound for the encoder, sped up first when the stream plays faster.
++bool writeAudio(Transcoder *t, uint8_t **planes, int count) {
++    if (t->speed == 1) {
++        if (planes && count > 0) av_audio_fifo_write(t->fifo, reinterpret_cast<void **>(planes), count);
++        return true;
++    }
++    if (planes) {
++        t->stretcher.push(reinterpret_cast<float *const *>(planes), count);
++    } else {
++        t->stretcher.flush();
++    }
++    auto &stretched = t->stretcher.output();
++    int produced = static_cast<int>(stretched[0].size());
++    if (produced > 0) {
++        std::vector<void *> data;
++        for (auto &channel : stretched) data.push_back(channel.data());
++        if (av_audio_fifo_write(t->fifo, data.data(), produced) < produced) {
++            return fail(t, "Cannot queue audio", AVERROR(ENOMEM));
++        }
++        for (auto &channel : stretched) channel.clear();
++    }
++    return true;
++}
++
 +bool encodeAudioFrame(Transcoder *t, AVFrame *decoded) {
 +    int64_t pts = decoded->best_effort_timestamp;
 +    if (pts == AV_NOPTS_VALUE) pts = decoded->pts;
@@ -611,7 +755,7 @@ index 0000000..5dede19
 +        bool afterStart = us != AV_NOPTS_VALUE && us >= t->startUs;
 +        if (!videoStarted && !afterStart) return true;
 +        if (t->videoIndex < 0 && us != AV_NOPTS_VALUE && us < t->startUs) return true;
-+        int64_t offsetUs = afterStart ? us - t->startUs : 0;
++        int64_t offsetUs = afterStart ? static_cast<int64_t>((us - t->startUs) / t->speed) : 0;
 +        if (t->videoIndex >= 0 && t->lastVideoPts != AV_NOPTS_VALUE) {
 +            // Never start audio after video already started at zero, or sound would trail.
 +            offsetUs = std::min(offsetUs, av_rescale_q(t->lastVideoPts, t->videoEncoder->time_base,
@@ -629,10 +773,11 @@ index 0000000..5dede19
 +    int count = swr_convert(t->resampler, converted, capacity,
 +                            const_cast<const uint8_t **>(decoded->extended_data),
 +                            decoded->nb_samples);
-+    if (count > 0) av_audio_fifo_write(t->fifo, reinterpret_cast<void **>(converted), count);
++    bool written = count <= 0 || writeAudio(t, converted, count);
 +    av_freep(&converted[0]);
 +    av_freep(&converted);
 +    if (count < 0) return fail(t, "Cannot convert audio", count);
++    if (!written) return false;
 +    return drainAudioFifo(t, false);
 +}
 +
@@ -653,6 +798,7 @@ index 0000000..5dede19
 +bool finish(Transcoder *t) {
 +    if (t->videoDecoder && !decode(t, t->videoDecoder, nullptr, true)) return false;
 +    if (t->audioDecoder && !decode(t, t->audioDecoder, nullptr, false)) return false;
++    if (t->audioEncoder && t->nextAudioPts != AV_NOPTS_VALUE && !writeAudio(t, nullptr, 0)) return false;
 +    if (t->audioEncoder && !drainAudioFifo(t, true)) return false;
 +    if (t->videoEncoder && !encode(t, t->videoEncoder, t->videoOut, nullptr)) return false;
 +    if (t->audioEncoder && !encode(t, t->audioEncoder, t->audioOut, nullptr)) return false;
@@ -686,8 +832,9 @@ index 0000000..5dede19
 +    return ok;
 +}
 +
-+bool open(Transcoder *t, int64_t startUs, const char *encoderName) {
++bool open(Transcoder *t, int64_t startUs, double speed, const char *encoderName) {
 +    t->startUs = std::max<int64_t>(0, startUs);
++    t->speed = std::isfinite(speed) ? std::clamp(speed, 1.0, 8.0) : 1.0;
 +    auto *inBuffer = static_cast<uint8_t *>(av_malloc(kIoBufferSize));
 +    t->inIo = inBuffer ? avio_alloc_context(inBuffer, kIoBufferSize, 0, t, readFd, nullptr, seekFd)
 +                       : nullptr;
@@ -729,6 +876,7 @@ index 0000000..5dede19
 +    if (result < 0) return fail(t, "Cannot create output", result);
 +    if (t->videoIndex >= 0 && !openVideoEncoder(t, encoderName)) return false;
 +    if (t->audioIndex >= 0 && !openAudioEncoder(t)) return false;
++    if (t->audioEncoder) t->stretcher.init(t->audioEncoder->ch_layout.nb_channels, t->speed);
 +    auto *outBuffer = static_cast<uint8_t *>(av_malloc(kIoBufferSize));
 +    t->outIo = outBuffer ? avio_alloc_context(outBuffer, kIoBufferSize, 1, t, nullptr,
 +                                              writeOutput, nullptr)
@@ -773,7 +921,7 @@ index 0000000..5dede19
 +
 +extern "C" JNIEXPORT jlong JNICALL
 +Java_io_github_anilbeesetti_nextlib_media3ext_ffdecoder_FfmpegTranscoder_nativeOpen(
-+        JNIEnv *env, jclass, jint fd, jlong startUs, jstring encoder) {
++        JNIEnv *env, jclass, jint fd, jlong startUs, jfloat speed, jstring encoder) {
 +#ifdef __ANDROID__
 +    static bool logging = false;
 +    if (!logging) {
@@ -791,7 +939,7 @@ index 0000000..5dede19
 +    const char *name = env->GetStringUTFChars(encoder, nullptr);
 +    std::string encoderName = name ? name : "h264_mediacodec";
 +    if (name) env->ReleaseStringUTFChars(encoder, name);
-+    if (!open(t, startUs, encoderName.c_str())) {
++    if (!open(t, startUs, speed, encoderName.c_str())) {
 +        throwIo(env, t->error);
 +        delete t;
 +        return 0;
@@ -828,10 +976,10 @@ index 0000000..5dede19
 +}
 diff --git a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoder.kt b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoder.kt
 new file mode 100644
-index 0000000..a465bd7
+index 0000000..23ee140
 --- /dev/null
 +++ b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoder.kt
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,64 @@
 +package io.github.anilbeesetti.nextlib.media3ext.ffdecoder
 +
 +import android.os.ParcelFileDescriptor
@@ -842,7 +990,8 @@ index 0000000..a465bd7
 + * Re-encodes a local video file to fragmented MP4 with H.264 video and AAC audio, for receivers
 + * that cannot decode its formats (a Chromecast playing RMVB, for example). Video goes through the
 + * device's hardware H.264 encoder. Read the stream as it is produced; timestamps start at zero from
-+ * [startUs].
++ * [startUs]. A [speed] above 1 makes a shorter stream that plays faster, with the sound at its
++ * normal pitch.
 + */
 +class FfmpegTranscoder private constructor(private var handle: Long) : InputStream() {
 +
@@ -868,21 +1017,25 @@ index 0000000..a465bd7
 +    }
 +
 +    companion object {
-+        /** Starts transcoding [file] from [startUs]; the descriptor can be closed afterwards. */
++        /**
++         * Starts transcoding [file] from [startUs] at [speed] (1 to 8); the descriptor can be
++         * closed afterwards.
++         */
 +        @JvmStatic
 +        @JvmOverloads
 +        @Throws(IOException::class)
 +        fun open(
 +            file: ParcelFileDescriptor,
 +            startUs: Long,
++            speed: Float = 1f,
 +            videoEncoder: String = "h264_mediacodec",
 +        ): FfmpegTranscoder {
 +            if (!FfmpegLibrary.isAvailable()) throw IOException("FFmpeg is not available")
-+            return FfmpegTranscoder(nativeOpen(file.fd, startUs, videoEncoder))
++            return FfmpegTranscoder(nativeOpen(file.fd, startUs, speed, videoEncoder))
 +        }
 +
 +        @JvmStatic
-+        private external fun nativeOpen(fd: Int, startUs: Long, encoder: String): Long
++        private external fun nativeOpen(fd: Int, startUs: Long, speed: Float, encoder: String): Long
 +
 +        @JvmStatic
 +        private external fun nativeRead(handle: Long, buffer: ByteArray, offset: Int, length: Int): Int

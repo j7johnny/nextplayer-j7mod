@@ -152,6 +152,12 @@ internal class PlaybackOutput(
         }
         // Cast devices cannot decode RealMedia and the like, so the phone re-encodes those.
         val transcode = item.needsCastTranscode(context)
+        val canTranscode = item.canCastTranscode()
+        val speed = castSpeed(
+            localPlayer.playbackParameters.speed,
+            canTranscode,
+            alwaysTranscode = transcode,
+        )
         val mime = if (transcode) {
             "video/mp4"
         } else {
@@ -174,7 +180,6 @@ internal class PlaybackOutput(
             context = context,
             uri = configuration.uri,
             mimeType = mime,
-            transcode = transcode,
             subtitleCharset = subtitleTextEncoding().toSubtitleCharset(),
             onTranscodeError = { reportFailure("transcoding: $it") },
             dataSourceFactory = RequestHeadersDataSourceFactory(
@@ -258,8 +263,11 @@ internal class PlaybackOutput(
                     val selectedAudio = audioTracks.firstOrNull {
                         it.number == choices?.audioNumber
                     }
-                    val loadedMedia = if (transcode) {
-                        media.transcodedFrom(position)
+                    val loadedMedia = if (speed.transcoded) {
+                        media.transcodedFrom(
+                            position,
+                            speed.factor,
+                        )
                     } else if (selectedAudio == null) {
                         media
                     } else {
@@ -269,10 +277,10 @@ internal class PlaybackOutput(
                                 selectedAudio.number,
                             ),
                         )
-                    }
+                    }.copy(playbackRate = speed.rate)
                     val status = channel.load(
                         loadedMedia,
-                        positionMs = if (transcode) 0 else position,
+                        positionMs = if (speed.transcoded) 0 else position,
                         autoplay = transfer.wasPlaying,
                     )
                     Triple(
@@ -307,7 +315,9 @@ internal class PlaybackOutput(
                             it,
                         )
                     },
-                    transcodedFrom = if (transcode) media::transcodedFrom else null,
+                    transcodedFrom = if (canTranscode) media::transcodedFrom else null,
+                    alwaysTranscode = transcode,
+                    initialSpeed = speed,
                 ) {
                     if (active === transfer) {
                         fail(
@@ -470,6 +480,7 @@ internal class PlaybackOutput(
             ) {
                 localPlayer.seekToExactPosition(remote.currentPosition)
             }
+            localPlayer.setPlaybackSpeed(remote.playbackParameters.speed)
             onPlayerChanged(localPlayer)
             remote.release()
         }
@@ -524,18 +535,62 @@ private fun Exception.canRecoverCast(): Boolean =
     this is SocketException || this is SocketTimeoutException || this is EOFException ||
         this is CastConnectionClosedException
 
+/** Whether the phone can re-encode this item while casting it: only local files. */
+internal fun MediaItem.canCastTranscode(): Boolean = localConfiguration?.uri?.scheme in setOf(
+    "file",
+    "content",
+)
+
 /** Whether the phone has to re-encode this item for a Cast device to play it. */
 internal fun MediaItem.needsCastTranscode(context: Context): Boolean =
-    localConfiguration?.uri?.scheme in setOf(
-        "file",
-        "content",
-    ) && isLegacyContainer(context)
+    canCastTranscode() && isLegacyContainer(context)
 
-/** The re-encoded stream from [positionMs], with subtitles moved to its zero-based timeline. */
-internal fun CastMedia.transcodedFrom(positionMs: Long): CastMedia = copy(
-    url = "$url?start=$positionMs",
-    subtitles = subtitles.map { it.copy(url = "${it.url}?shift=$positionMs") },
+/**
+ * How casting plays at [speed]: the receiver plays up to twice as fast, and beyond that the phone
+ * re-encodes a stream sped up by [factor] that the receiver plays at [rate].
+ */
+internal data class CastSpeed(
+    val speed: Float,
+    val factor: Double,
+    val rate: Double,
+    val transcoded: Boolean,
 )
+
+internal fun castSpeed(
+    requested: Float,
+    canTranscode: Boolean,
+    alwaysTranscode: Boolean,
+): CastSpeed {
+    val max = if (canTranscode) MAX_CAST_SPEED else MAX_RECEIVER_RATE
+    val speed = requested.takeIf { it.isFinite() }
+        ?.coerceIn(
+            MIN_RECEIVER_RATE.toFloat(),
+            max.toFloat(),
+        ) ?: 1f
+    val factor = if (speed > MAX_RECEIVER_RATE) speed / MAX_RECEIVER_RATE else 1.0
+    return CastSpeed(
+        speed,
+        factor,
+        speed / factor,
+        transcoded = alwaysTranscode || factor > 1,
+    )
+}
+
+/**
+ * The stream re-encoded from [positionMs] and sped up by [factor], with subtitles moved to its
+ * zero-based, shorter timeline.
+ */
+internal fun CastMedia.transcodedFrom(positionMs: Long, factor: Double = 1.0): CastMedia = copy(
+    url = "$url/${LocalCastServer.TRANSCODED}?start=$positionMs&speed=$factor",
+    mimeType = "video/mp4",
+    subtitles = subtitles.map { it.copy(url = "${it.url}?shift=$positionMs&speed=$factor") },
+)
+
+private const val MIN_RECEIVER_RATE = 0.5
+private const val MAX_RECEIVER_RATE = 2.0
+
+// Faster than this, the phone cannot decode most videos quickly enough to keep up.
+private const val MAX_CAST_SPEED = 4.0
 
 @UnstableApi
 internal fun MediaItem.canCastDirectly(mimeType: String? = localConfiguration?.mimeType): Boolean {

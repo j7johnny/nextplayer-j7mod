@@ -7,6 +7,7 @@ import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.TrackGroup
@@ -40,8 +41,16 @@ internal class DirectCastPlayer(
     private val localAudioTracks: List<MatroskaTracks.Track> = emptyList(),
     private val audioUrl: (Long) -> String = { error("No local audio tracks") },
     initialChoices: CastTrackChoices? = null,
-    // Set when the phone re-encodes the video: builds the stream that starts at a position.
-    private val transcodedFrom: ((Long) -> CastMedia)? = null,
+    // Set when the phone can re-encode the video: builds the stream that starts at a position,
+    // sped up by a factor.
+    private val transcodedFrom: ((Long, Double) -> CastMedia)? = null,
+    // The receiver cannot decode the file, so it always gets the re-encoded stream.
+    private val alwaysTranscode: Boolean = false,
+    initialSpeed: CastSpeed = castSpeed(
+        1f,
+        transcodedFrom != null,
+        alwaysTranscode,
+    ),
     private val onFailure: (Exception) -> Unit,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
     private val uid = Any()
@@ -66,21 +75,28 @@ internal class DirectCastPlayer(
     private var choicesAfterLoad = initialChoices?.nativeTracks.orEmpty()
     private var choicesToRestore = emptyMap<CastTrackType, List<CastTrack>>()
 
-    // A re-encoded stream starts at zero from where it was requested, so the receiver's position
-    // is relative to that start.
-    private var timeOffset = if (transcodedFrom != null) startPosition else 0L
-    private var pendingStream: Pair<String, Long>? = null
+    private var speed = initialSpeed
+
+    // A re-encoded stream starts at zero from where it was requested and may be sped up, so the
+    // receiver's position is relative to that start and scaled by the stream's factor.
+    private var stream = StreamTiming(
+        if (initialSpeed.transcoded) startPosition else 0L,
+        initialSpeed.factor,
+        initialSpeed.transcoded,
+    )
+    private var pendingStream: Pair<String, StreamTiming>? = null
+    private var rateSentAt = 0L
 
     private val useLocalAudio: Boolean
-        get() = localAudioTracks.size > 1 && (
+        get() = !speed.transcoded && localAudioTracks.size > 1 && (
             selectedAudio != null || receiverTracks.count { it.type == CastTrackType.AUDIO } <
                 localAudioTracks.size
             )
 
     fun update(status: CastMediaStatus) {
-        pendingStream?.let { (url, offset) ->
+        pendingStream?.let { (url, timing) ->
             if (status.loadedMediaUrl == url) {
-                timeOffset = offset
+                stream = timing
                 pendingStream = null
             }
         }
@@ -101,9 +117,11 @@ internal class DirectCastPlayer(
             if (it == requestedIds) requestedIds = null
         }
         // Until the new stream loads, the old one's position means nothing at the new offset.
-        if (pendingStream == null) status.positionMs?.let { position = it + timeOffset }
+        if (pendingStream == null) {
+            status.positionMs?.let { position = stream.offset + (it * stream.factor).toLong() }
+        }
         // A stream made while playing reports only what is encoded so far, not the full length.
-        if (transcodedFrom == null) status.durationMs?.let { duration = it }
+        if (!stream.transcoded) status.durationMs?.let { duration = it }
         if (status.idleReason == CastIdleReason.FINISHED) {
             if (playbackState != Player.STATE_ENDED) replayPosition = null
             if (duration >= 0) position = replayPosition ?: duration
@@ -136,13 +154,29 @@ internal class DirectCastPlayer(
             return
         }
         if (status.tracks != null && playbackState != Player.STATE_ENDED) restoreTrackChoices()
+        keepPlaybackRate(status)
         invalidateState()
+    }
+
+    // Receivers that ignore the rate in a LOAD get it again once the media plays.
+    private fun keepPlaybackRate(status: CastMediaStatus) {
+        val reported = status.playbackRate ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (pendingStream != null || playbackState != Player.STATE_READY ||
+            kotlin.math.abs(reported - speed.rate) < 0.01 || now - rateSentAt < RATE_RETRY_MS
+        ) {
+            return
+        }
+        rateSentAt = now
+        val rate = speed.rate
+        send { setPlaybackRate(rate) }
     }
 
     override fun getState(): State {
         val base = position
         val time = updatedAt
         val advancing = playing && playbackState == Player.STATE_READY
+        val pace = speed.speed
         val bound = duration.takeIf { it >= 0 } ?: Long.MAX_VALUE
         val tracks = castTracks()
         val commands = if (pendingAudio != null) {
@@ -177,12 +211,11 @@ internal class DirectCastPlayer(
             )
             .setCurrentMediaItemIndex(0)
             .setContentPositionMs {
-                (
-                    base +
-                        if (advancing) SystemClock.elapsedRealtime() - time else 0
-                    ).coerceAtMost(bound)
+                val elapsed = if (advancing) SystemClock.elapsedRealtime() - time else 0
+                (base + (elapsed * pace).toLong()).coerceAtMost(bound)
             }
             .setPlaybackState(playbackState)
+            .setPlaybackParameters(PlaybackParameters(speed.speed))
             .setPlayWhenReady(
                 playing,
                 Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE,
@@ -194,7 +227,7 @@ internal class DirectCastPlayer(
         if (playWhenReady && playbackState == Player.STATE_ENDED) {
             val requestedPosition = replayPosition ?: 0L
             playing = true
-            if (transcodedFrom != null) {
+            if (speed.transcoded) {
                 position = requestedPosition
                 updatedAt = SystemClock.elapsedRealtime()
                 return loadStreamFrom(
@@ -204,6 +237,7 @@ internal class DirectCastPlayer(
             }
             val media = loadedCastMedia()
             choicesAfterLoad = trackChoices().nativeTracks
+            if (stream.transcoded) pendingStream = media?.url.orEmpty() to StreamTiming()
             return send {
                 if (media == null) {
                     replay(requestedPosition)
@@ -235,13 +269,60 @@ internal class DirectCastPlayer(
             invalidateState()
             return Futures.immediateVoidFuture()
         }
-        if (transcodedFrom != null) {
+        if (speed.transcoded) {
             return loadStreamFrom(
                 requestedPosition,
                 playWhenReady,
             )
         }
+        if (stream.transcoded ||
+            pendingStream != null
+        ) {
+            return loadDirect(
+                requestedPosition,
+                playWhenReady,
+            )
+        }
         return send { seekTo(requestedPosition) }
+    }
+
+    override fun handleSetPlaybackParameters(
+        playbackParameters: PlaybackParameters,
+    ): ListenableFuture<*> {
+        val next = castSpeed(
+            playbackParameters.speed,
+            transcodedFrom != null,
+            alwaysTranscode,
+        )
+        if (next == speed) return Futures.immediateVoidFuture()
+        val previous = speed
+        position = currentPosition
+        updatedAt = SystemClock.elapsedRealtime()
+        speed = next
+        if (playbackState == Player.STATE_ENDED) {
+            invalidateState()
+            return Futures.immediateVoidFuture()
+        }
+        // The receiver changes its own rate in place; a new stream speed needs a new stream.
+        return when {
+            next.transcoded && (!previous.transcoded || next.factor != previous.factor) ->
+                loadStreamFrom(
+                    position,
+                    playWhenReady,
+                )
+
+            !next.transcoded && previous.transcoded -> loadDirect(
+                position,
+                playWhenReady,
+            )
+
+            else -> {
+                rateSentAt = SystemClock.elapsedRealtime()
+                val rate = next.rate
+                invalidateState()
+                send { setPlaybackRate(rate) }
+            }
+        }
     }
 
     private fun castTracks(): Tracks {
@@ -447,18 +528,51 @@ internal class DirectCastPlayer(
         media.copy(
             url = audio?.let { audioUrl(it.number) } ?: media.url,
             activeSubtitleIds = media.subtitles.map { it.id }.filter { it in activeTracks }.toSet(),
+            playbackRate = speed.rate,
         )
+    }
+
+    // Back from a sped-up stream to the file itself.
+    private fun loadDirect(positionMs: Long, autoplay: Boolean): ListenableFuture<*> {
+        val media = loadedCastMedia() ?: return Futures.immediateVoidFuture()
+        pendingStream = media.url to StreamTiming()
+        choicesAfterLoad = trackChoices().nativeTracks
+        invalidateState()
+        return send {
+            replaceMedia(
+                media,
+                positionMs,
+                autoplay,
+                onRejected = {
+                    scope.launch {
+                        if (!released && pendingStream?.first == media.url) {
+                            pendingStream = null
+                            invalidateState()
+                        }
+                    }
+                },
+            )
+        }
     }
 
     // The receiver cannot seek in a stream that is still being made, so a new one starts there.
     private fun loadStreamFrom(positionMs: Long, autoplay: Boolean): ListenableFuture<*> {
-        val media = checkNotNull(transcodedFrom)(positionMs).let { stream ->
-            stream.copy(
-                activeSubtitleIds = stream.subtitles.map { it.id }
+        val target = speed
+        val media = checkNotNull(transcodedFrom)(
+            positionMs,
+            target.factor,
+        ).let { built ->
+            built.copy(
+                activeSubtitleIds = built.subtitles.map { it.id }
                     .filter { it in desiredTrackIds() }.toSet(),
+                playbackRate = target.rate,
             )
         }
-        pendingStream = media.url to positionMs
+        pendingStream = media.url to StreamTiming(
+            positionMs,
+            target.factor,
+            transcoded = true,
+        )
         invalidateState()
         return send {
             replaceMedia(
@@ -500,8 +614,10 @@ internal class DirectCastPlayer(
 
     companion object {
         private val DEVICE = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).build()
+        private const val RATE_RETRY_MS = 3_000L
         private val COMMANDS = Player.Commands.Builder().addAll(
             Player.COMMAND_PLAY_PAUSE,
+            Player.COMMAND_SET_SPEED_AND_PITCH,
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
             Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
             Player.COMMAND_GET_TIMELINE,
@@ -513,6 +629,7 @@ internal class DirectCastPlayer(
         private val LOADING_COMMANDS = Player.Commands.Builder().addAll(COMMANDS)
             .remove(Player.COMMAND_PLAY_PAUSE)
             .remove(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+            .remove(Player.COMMAND_SET_SPEED_AND_PITCH)
             .build()
         private val TRACK_COMMANDS = Player.Commands.Builder().addAll(COMMANDS)
             .add(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS).build()
@@ -523,4 +640,11 @@ internal data class CastTrackChoices(
     val audioNumber: Long?,
     val subtitleIds: Set<Long>,
     val nativeTracks: Map<CastTrackType, List<CastTrack>>,
+)
+
+/** Where a receiver's stream starts in the video, and how much faster than the video it runs. */
+private data class StreamTiming(
+    val offset: Long = 0,
+    val factor: Double = 1.0,
+    val transcoded: Boolean = false,
 )

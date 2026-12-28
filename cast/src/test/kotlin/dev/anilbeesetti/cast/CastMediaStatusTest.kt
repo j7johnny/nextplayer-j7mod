@@ -39,4 +39,16 @@ class CastMediaStatusTest {
             status,
         )
     }
+
+    @Test
+    fun readsThePlaybackRate() {
+        val status = Json.parseToJsonElement(
+            """{"playerState":"PLAYING","currentTime":3,"playbackRate":2}""",
+        ).jsonObject.toMediaStatus()
+
+        assertEquals(
+            2.0,
+            status.playbackRate,
+        )
+    }
 }

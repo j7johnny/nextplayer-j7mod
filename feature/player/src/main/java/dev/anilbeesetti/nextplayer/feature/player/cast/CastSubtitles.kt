@@ -77,7 +77,7 @@ private val VTT_TIMING = Regex(
  * Moves every cue [shiftMs] earlier, for a re-encoded stream that starts at that position. Cues
  * that end before the new start are dropped.
  */
-internal fun shiftWebVtt(data: ByteArray, shiftMs: Long): ByteArray {
+internal fun shiftWebVtt(data: ByteArray, shiftMs: Long, speed: Double = 1.0): ByteArray {
     val text = data.toString(Charsets.UTF_8)
     val blocks = text.replace(
         "\r\n",
@@ -89,9 +89,10 @@ internal fun shiftWebVtt(data: ByteArray, shiftMs: Long): ByteArray {
         if (timingIndex < 0) return@mapNotNull block
         val match = checkNotNull(VTT_TIMING.matchEntire(lines[timingIndex]))
         val (start, arrow, end, settings) = match.destructured
-        val endMs = parseVttTime(end) - shiftMs
+        // A sped-up stream reaches each cue sooner by the same factor.
+        val endMs = ((parseVttTime(end) - shiftMs) / speed).toLong()
         if (endMs <= 0) return@mapNotNull null
-        val startMs = (parseVttTime(start) - shiftMs).coerceAtLeast(0)
+        val startMs = ((parseVttTime(start) - shiftMs) / speed).toLong().coerceAtLeast(0)
         val timing = timestamp(startMs * 1000) + arrow + timestamp(endMs * 1000) + settings
         (lines.take(timingIndex) + timing + lines.drop(timingIndex + 1)).joinToString("\n")
     }

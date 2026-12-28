@@ -91,4 +91,18 @@ class CastSubtitlesTest {
             ).decodeToString(),
         )
     }
+
+    @Test
+    fun spedUpStreamSubtitlesArriveSooner() {
+        val vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nfirst\n\n" +
+            "00:00:10.000 --> 00:00:14.000\nsecond\n"
+        assertEquals(
+            "WEBVTT\n\n00:00:02.000 --> 00:00:04.000\nsecond\n",
+            shiftWebVtt(
+                vtt.toByteArray(),
+                6_000,
+                2.0,
+            ).decodeToString(),
+        )
+    }
 }

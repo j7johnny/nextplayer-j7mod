@@ -30,8 +30,6 @@ internal class LocalCastServer(
     private val mimeType: String,
     private val dataSourceFactory: DataSource.Factory,
     private val subtitleCharset: Charset? = null,
-    // Re-encode the video while serving it, for formats the receiver cannot decode.
-    private val transcode: Boolean = false,
     private val onTranscodeError: (String) -> Unit = {},
 ) : NanoHTTPD(0) {
     private val appContext = context.applicationContext
@@ -191,7 +189,10 @@ internal class LocalCastServer(
         val isAlternateAudio = audioNumber != null && audio?.audioTracks?.any {
             it.number == audioNumber
         } == true
-        if (route != path && !isAlternateAudio && subtitle == null) {
+        // The video re-encoded while it is served, for formats the receiver cannot decode or
+        // speeds it cannot play.
+        val transcoded = route == "$path/$TRANSCODED"
+        if (route != path && !transcoded && !isAlternateAudio && subtitle == null) {
             return error(Response.Status.NOT_FOUND)
         }
         if (session.method != Method.GET && session.method != Method.HEAD) {
@@ -204,10 +205,12 @@ internal class LocalCastServer(
         }
         if (subtitle != null) {
             val shiftMs = session.parameters["shift"]?.firstOrNull()?.toLongOrNull() ?: 0L
-            val shifted = if (shiftMs > 0) {
+            val speed = session.speed()
+            val shifted = if (shiftMs > 0 || speed != 1.0) {
                 shiftWebVtt(
                     subtitle,
                     shiftMs,
+                    speed,
                 )
             } else {
                 subtitle
@@ -229,7 +232,7 @@ internal class LocalCastServer(
                 )
             }
         }
-        if (transcode) return serveTranscoded(session)
+        if (transcoded) return serveTranscoded(session)
         var input: DataSourceInputStream? = null
         return try {
             val total = resourceLength()
@@ -326,7 +329,10 @@ internal class LocalCastServer(
             ByteArrayInputStream(byteArrayOf())
         } else {
             try {
-                openTranscoder(startMs)
+                openTranscoder(
+                    startMs,
+                    session.speed(),
+                )
             } catch (error: IOException) {
                 onTranscodeError(error.message ?: "cannot start")
                 return error(Response.Status.INTERNAL_ERROR)
@@ -340,7 +346,7 @@ internal class LocalCastServer(
         }
         return newChunkedResponse(
             Response.Status.OK,
-            mimeType,
+            "video/mp4",
             stream,
         ).apply {
             addHeader(
@@ -358,7 +364,13 @@ internal class LocalCastServer(
         }
     }
 
-    private fun openTranscoder(startMs: Long): FfmpegTranscoder {
+    private fun IHTTPSession.speed(): Double = parameters["speed"]?.firstOrNull()?.toDoubleOrNull()
+        ?.takeIf { it.isFinite() }?.coerceIn(
+            1.0,
+            MAX_TRANSCODE_SPEED,
+        ) ?: 1.0
+
+    private fun openTranscoder(startMs: Long, speed: Double): FfmpegTranscoder {
         val descriptor = when (uri.scheme) {
             "file" -> ParcelFileDescriptor.open(
                 File(checkNotNull(uri.path)),
@@ -374,6 +386,7 @@ internal class LocalCastServer(
             FfmpegTranscoder.open(
                 it,
                 startMs * 1000,
+                speed.toFloat(),
             )
         }
         // The hardware encoder runs few sessions at once; a new request replaces the old stream.
@@ -384,8 +397,11 @@ internal class LocalCastServer(
         return transcoder
     }
 
-    private companion object {
-        const val MAX_SUBTITLE_BYTES = 4 * 1024 * 1024
+    companion object {
+        // Path of the re-encoded stream; `start` and `speed` parameters set where and how fast.
+        const val TRANSCODED = "transcoded"
+        const val MAX_TRANSCODE_SPEED = 4.0
+        private const val MAX_SUBTITLE_BYTES = 4 * 1024 * 1024
     }
 
     private fun error(status: Response.Status): Response = newFixedLengthResponse(
