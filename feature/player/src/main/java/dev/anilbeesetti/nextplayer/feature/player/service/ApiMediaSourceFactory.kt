@@ -2,6 +2,7 @@ package dev.anilbeesetti.nextplayer.feature.player.service
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -214,14 +215,28 @@ private val legacyContainerExtensions = setOf(
 )
 
 internal fun MediaItem.isLegacyContainer(context: Context): Boolean {
-    val extension = localConfiguration?.uri?.lastPathSegment
-        ?.substringAfterLast(
-            '.',
-            missingDelimiterValue = "",
-        )?.lowercase()
-    return extension in legacyContainerExtensions ||
-        containerMimeType(context) in legacyContainerMimeTypes
+    val uri = localConfiguration?.uri ?: return false
+    val extension = uri.lastPathSegment?.fileExtension()
+    if (extension in legacyContainerExtensions) return true
+    if (containerMimeType(context) in legacyContainerMimeTypes) return true
+    // MediaStore file URIs (content://media/external/file/42) carry no name, so ask for it.
+    if (uri.scheme != "content") return false
+    val name = runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }.getOrNull()
+    return name?.fileExtension() in legacyContainerExtensions
 }
+
+private fun String.fileExtension(): String = substringAfterLast(
+    '.',
+    missingDelimiterValue = "",
+).lowercase()
 
 /** Whether the automatic decoder mode should open this item with the FFmpeg reader first. */
 internal fun MediaItem.prefersFfmpegReader(context: Context): Boolean =

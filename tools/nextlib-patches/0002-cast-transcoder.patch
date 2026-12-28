@@ -1,4 +1,4 @@
-From 44d23aa0156cbce1cc7e12efb1d0cf878958effd Mon Sep 17 00:00:00 2001
+From 1009d0cf94aa84c9d58fcfdce194c17e3b47233a Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 28 Dec 2026 13:01:24 +0000
 Subject: [PATCH] Re-encode legacy video for Cast receivers
@@ -14,9 +14,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ffmpeg/setup.sh                               |   5 +
  .../ffdecoder/FfmpegTranscoderTest.kt         | 135 ++++
  media3ext/src/main/cpp/CMakeLists.txt         |   3 +-
- media3ext/src/main/cpp/fftranscode.cpp        | 611 ++++++++++++++++++
+ media3ext/src/main/cpp/fftranscode.cpp        | 628 ++++++++++++++++++
  .../media3ext/ffdecoder/FfmpegTranscoder.kt   |  59 ++
- 5 files changed, 812 insertions(+), 1 deletion(-)
+ 5 files changed, 829 insertions(+), 1 deletion(-)
  create mode 100644 media3ext/src/androidTest/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoderTest.kt
  create mode 100644 media3ext/src/main/cpp/fftranscode.cpp
  create mode 100644 media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoder.kt
@@ -194,10 +194,10 @@ index 3035483..b165e47 100644
  
 diff --git a/media3ext/src/main/cpp/fftranscode.cpp b/media3ext/src/main/cpp/fftranscode.cpp
 new file mode 100644
-index 0000000..21196fa
+index 0000000..5dede19
 --- /dev/null
 +++ b/media3ext/src/main/cpp/fftranscode.cpp
-@@ -0,0 +1,611 @@
+@@ -0,0 +1,628 @@
 +// Transcodes a local file to fragmented MP4 (H.264 + AAC) for devices that cannot decode its
 +// formats, such as Chromecast with RealMedia. Output is pulled in chunks, so the caller can stream
 +// it over HTTP while it is produced. Timestamps start at zero from the requested start position.
@@ -342,16 +342,11 @@ index 0000000..21196fa
 +    *outHeight = std::max(2, static_cast<int>(height * scale) & ~1);
 +}
 +
-+bool openVideoEncoder(Transcoder *t, const char *encoderName) {
++AVCodecContext *newVideoEncoder(Transcoder *t, const AVCodec *codec, bool castProfile) {
 +    AVStream *stream = t->in->streams[t->videoIndex];
-+    int width = t->videoDecoder->width, height = t->videoDecoder->height;
-+    if (width <= 0 || height <= 0) return fail(t, "Unknown video size", 0);
-+    const AVCodec *codec = avcodec_find_encoder_by_name(encoderName);
-+    if (!codec) return fail(t, "No H.264 encoder", 0);
 +    AVCodecContext *encoder = avcodec_alloc_context3(codec);
-+    if (!encoder) return fail(t, "Cannot allocate video encoder", AVERROR(ENOMEM));
-+    t->videoEncoder = encoder;
-+    targetSize(width, height, &encoder->width, &encoder->height);
++    if (!encoder) return nullptr;
++    targetSize(t->videoDecoder->width, t->videoDecoder->height, &encoder->width, &encoder->height);
 +    AVRational rate = av_guess_frame_rate(t->in, stream, nullptr);
 +    if (rate.num <= 0 || rate.den <= 0 || av_q2d(rate) > 120) rate = {25, 1};
 +    encoder->framerate = rate;
@@ -371,13 +366,35 @@ index 0000000..21196fa
 +                                          static_cast<int64_t>(encoder->width) * encoder->height * 4);
 +    encoder->gop_size = std::max(1, static_cast<int>(av_q2d(rate) * 2));
 +    encoder->sample_aspect_ratio = t->videoDecoder->sample_aspect_ratio;
++    if (castProfile && strcmp(codec->name, "h264_mediacodec") == 0) {
++        // High profile at level 4.1 plays on every Chromecast generation.
++        encoder->profile = AV_PROFILE_H264_HIGH;
++        av_opt_set_int(encoder->priv_data, "level", 0x100, 0);
++    }
 +    // No global header: MediaCodec would encode a dummy frame for it, and some encoders take no
 +    // input after that. The parameter sets are read from the first packet instead.
-+    TLOG("Opening %s for %dx%d at %.2f fps", encoderName, encoder->width, encoder->height,
-+         av_q2d(rate));
++    TLOG("Opening %s for %dx%d at %.2f fps%s", codec->name, encoder->width, encoder->height,
++         av_q2d(rate), castProfile ? " (High 4.1)" : "");
 +    int result = avcodec_open2(encoder, codec, nullptr);
-+    if (result < 0) return fail(t, "Cannot open H.264 encoder", result);
-+    TLOG("Opened %s, %d bytes of codec config", encoderName, encoder->extradata_size);
++    if (result < 0) {
++        fail(t, "Cannot open H.264 encoder", result);
++        avcodec_free_context(&encoder);
++    }
++    return encoder;
++}
++
++bool openVideoEncoder(Transcoder *t, const char *encoderName) {
++    if (t->videoDecoder->width <= 0 || t->videoDecoder->height <= 0) {
++        return fail(t, "Unknown video size", 0);
++    }
++    const AVCodec *codec = avcodec_find_encoder_by_name(encoderName);
++    if (!codec) return fail(t, "No H.264 encoder", 0);
++    // Some encoders refuse an explicit profile; their default still plays on most receivers.
++    AVCodecContext *encoder = newVideoEncoder(t, codec, true);
++    if (!encoder) encoder = newVideoEncoder(t, codec, false);
++    if (!encoder) return false;
++    t->videoEncoder = encoder;
++    TLOG("Opened %s", encoderName);
 +    t->videoOut = avformat_new_stream(t->out, nullptr);
 +    if (!t->videoOut) return fail(t, "Cannot add video stream", AVERROR(ENOMEM));
 +    avcodec_parameters_from_context(t->videoOut->codecpar, encoder);
@@ -388,7 +405,7 @@ index 0000000..21196fa
 +    t->scaled->format = encoder->pix_fmt;
 +    t->scaled->width = encoder->width;
 +    t->scaled->height = encoder->height;
-+    result = av_frame_get_buffer(t->scaled, 0);
++    int result = av_frame_get_buffer(t->scaled, 0);
 +    return result < 0 ? fail(t, "Cannot allocate frame", result) : true;
 +}
 +

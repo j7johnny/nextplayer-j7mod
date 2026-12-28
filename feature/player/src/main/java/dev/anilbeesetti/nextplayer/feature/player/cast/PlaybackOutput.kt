@@ -21,6 +21,7 @@ import dev.anilbeesetti.cast.CastReceiverFinishedException
 import dev.anilbeesetti.cast.CastReceiverIdleException
 import dev.anilbeesetti.cast.CastRecoveryTarget
 import dev.anilbeesetti.cast.CastSession
+import dev.anilbeesetti.nextplayer.core.ui.R as coreUiR
 import dev.anilbeesetti.nextplayer.feature.player.extensions.getManuallySelectedTrackIndex
 import dev.anilbeesetti.nextplayer.feature.player.extensions.seekToExactPosition
 import dev.anilbeesetti.nextplayer.feature.player.service.PlaybackConnection
@@ -104,18 +105,51 @@ internal class PlaybackOutput(
         lifecycle.addObserver(foregroundObserver)
     }
 
-    fun connect(device: CastEndpoint): Boolean = connect(
-        device,
-        null,
-    )
+    fun connect(device: CastEndpoint): Boolean = try {
+        connect(
+            device,
+            null,
+        )
+    } catch (error: Exception) {
+        Log.w(
+            "NextPlayerCast",
+            "Cast connect failed",
+            error,
+        )
+        reportFailure(error.message ?: error.javaClass.simpleName)
+        false
+    }
+
+    // Says why casting stopped, so a failure on a real receiver can be reported and fixed.
+    private fun reportFailure(reason: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(
+                context,
+                context.getString(
+                    coreUiR.string.cast_failed_with_reason,
+                    reason,
+                ),
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
 
     private fun connect(device: CastEndpoint, recovery: Recovery?): Boolean {
         val target = recovery?.target
         val choices = recovery?.trackChoices
         if (device == active?.device) return true
-        val item = localPlayer.currentMediaItem ?: return false
-        val configuration = item.localConfiguration ?: return false
-        if (!item.canCastDirectly()) return false
+        val item = localPlayer.currentMediaItem ?: return false.also {
+            reportFailure("no current video")
+        }
+        val configuration = item.localConfiguration ?: return false.also {
+            reportFailure("no local configuration")
+        }
+        if (!item.canCastDirectly()) {
+            reportFailure(
+                "unsupported source ${configuration.uri.scheme} ${configuration.mimeType}",
+            )
+            return false
+        }
         // Cast devices cannot decode RealMedia and the like, so the phone re-encodes those.
         val transcode = item.needsCastTranscode(context)
         val mime = if (transcode) {
@@ -124,7 +158,10 @@ internal class PlaybackOutput(
             item.containerMimeType(context)
                 ?.takeUnless { it == "application/octet-stream" } ?: "video/mp4"
         }
-        if (!item.canCastDirectly(mime)) return false
+        if (!item.canCastDirectly(mime)) {
+            reportFailure("unsupported type $mime")
+            return false
+        }
         val wasPlaying = active?.let { it.player?.playWhenReady ?: it.wasPlaying }
             ?: (localPlayer.playWhenReady || resumeAfterFailure)
         endTransfer(resume = false)
@@ -139,6 +176,7 @@ internal class PlaybackOutput(
             mimeType = mime,
             transcode = transcode,
             subtitleCharset = subtitleTextEncoding().toSubtitleCharset(),
+            onTranscodeError = { reportFailure("transcoding: $it") },
             dataSourceFactory = RequestHeadersDataSourceFactory(
                 dataSourceFactory,
                 item.apiHeaders,
@@ -367,6 +405,7 @@ internal class PlaybackOutput(
             "Direct Cast session failed",
             error,
         )
+        reportFailure(error.message ?: error.javaClass.simpleName)
         val remote = transfer.player
         val idleWhilePaused = error is CastReceiverIdleException &&
             remote?.playWhenReady == false &&

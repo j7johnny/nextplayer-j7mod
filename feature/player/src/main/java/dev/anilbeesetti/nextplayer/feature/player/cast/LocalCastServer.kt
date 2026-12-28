@@ -32,6 +32,7 @@ internal class LocalCastServer(
     private val subtitleCharset: Charset? = null,
     // Re-encode the video while serving it, for formats the receiver cannot decode.
     private val transcode: Boolean = false,
+    private val onTranscodeError: (String) -> Unit = {},
 ) : NanoHTTPD(0) {
     private val appContext = context.applicationContext
 
@@ -326,10 +327,15 @@ internal class LocalCastServer(
         } else {
             try {
                 openTranscoder(startMs)
-            } catch (_: IOException) {
+            } catch (error: IOException) {
+                onTranscodeError(error.message ?: "cannot start")
                 return error(Response.Status.INTERNAL_ERROR)
-            } catch (_: SecurityException) {
+            } catch (error: SecurityException) {
+                onTranscodeError(error.message ?: "no permission to read the file")
                 return error(Response.Status.FORBIDDEN)
+            } catch (error: UnsatisfiedLinkError) {
+                onTranscodeError(error.message ?: "native library")
+                return error(Response.Status.INTERNAL_ERROR)
             }
         }
         return newChunkedResponse(
