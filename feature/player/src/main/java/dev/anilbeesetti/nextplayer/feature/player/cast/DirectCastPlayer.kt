@@ -40,6 +40,8 @@ internal class DirectCastPlayer(
     private val localAudioTracks: List<MatroskaTracks.Track> = emptyList(),
     private val audioUrl: (Long) -> String = { error("No local audio tracks") },
     initialChoices: CastTrackChoices? = null,
+    // Set when the phone re-encodes the video: builds the stream that starts at a position.
+    private val transcodedFrom: ((Long) -> CastMedia)? = null,
     private val onFailure: (Exception) -> Unit,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
     private val uid = Any()
@@ -64,6 +66,11 @@ internal class DirectCastPlayer(
     private var choicesAfterLoad = initialChoices?.nativeTracks.orEmpty()
     private var choicesToRestore = emptyMap<CastTrackType, List<CastTrack>>()
 
+    // A re-encoded stream starts at zero from where it was requested, so the receiver's position
+    // is relative to that start.
+    private var timeOffset = if (transcodedFrom != null) startPosition else 0L
+    private var pendingStream: Pair<String, Long>? = null
+
     private val useLocalAudio: Boolean
         get() = localAudioTracks.size > 1 && (
             selectedAudio != null || receiverTracks.count { it.type == CastTrackType.AUDIO } <
@@ -71,6 +78,12 @@ internal class DirectCastPlayer(
             )
 
     fun update(status: CastMediaStatus) {
+        pendingStream?.let { (url, offset) ->
+            if (status.loadedMediaUrl == url) {
+                timeOffset = offset
+                pendingStream = null
+            }
+        }
         if (status.loadedMediaUrl != null) {
             if (pendingAudio?.let { audioUrl(it.number) } == status.loadedMediaUrl) {
                 selectedAudio = pendingAudio
@@ -87,8 +100,10 @@ internal class DirectCastPlayer(
             activeIds = it
             if (it == requestedIds) requestedIds = null
         }
-        status.positionMs?.let { position = it }
-        status.durationMs?.let { duration = it }
+        // Until the new stream loads, the old one's position means nothing at the new offset.
+        if (pendingStream == null) status.positionMs?.let { position = it + timeOffset }
+        // A stream made while playing reports only what is encoded so far, not the full length.
+        if (transcodedFrom == null) status.durationMs?.let { duration = it }
         if (status.idleReason == CastIdleReason.FINISHED) {
             if (playbackState != Player.STATE_ENDED) replayPosition = null
             if (duration >= 0) position = replayPosition ?: duration
@@ -179,6 +194,14 @@ internal class DirectCastPlayer(
         if (playWhenReady && playbackState == Player.STATE_ENDED) {
             val requestedPosition = replayPosition ?: 0L
             playing = true
+            if (transcodedFrom != null) {
+                position = requestedPosition
+                updatedAt = SystemClock.elapsedRealtime()
+                return loadStreamFrom(
+                    requestedPosition,
+                    autoplay = true,
+                )
+            }
             val media = loadedCastMedia()
             choicesAfterLoad = trackChoices().nativeTracks
             return send {
@@ -211,6 +234,12 @@ internal class DirectCastPlayer(
             replayPosition = requestedPosition
             invalidateState()
             return Futures.immediateVoidFuture()
+        }
+        if (transcodedFrom != null) {
+            return loadStreamFrom(
+                requestedPosition,
+                playWhenReady,
+            )
         }
         return send { seekTo(requestedPosition) }
     }
@@ -419,6 +448,33 @@ internal class DirectCastPlayer(
             url = audio?.let { audioUrl(it.number) } ?: media.url,
             activeSubtitleIds = media.subtitles.map { it.id }.filter { it in activeTracks }.toSet(),
         )
+    }
+
+    // The receiver cannot seek in a stream that is still being made, so a new one starts there.
+    private fun loadStreamFrom(positionMs: Long, autoplay: Boolean): ListenableFuture<*> {
+        val media = checkNotNull(transcodedFrom)(positionMs).let { stream ->
+            stream.copy(
+                activeSubtitleIds = stream.subtitles.map { it.id }
+                    .filter { it in desiredTrackIds() }.toSet(),
+            )
+        }
+        pendingStream = media.url to positionMs
+        invalidateState()
+        return send {
+            replaceMedia(
+                media,
+                0,
+                autoplay,
+                onRejected = {
+                    scope.launch {
+                        if (!released && pendingStream?.first == media.url) {
+                            pendingStream = null
+                            invalidateState()
+                        }
+                    }
+                },
+            )
+        }
     }
 
     override fun handleStop(): ListenableFuture<*> = send { stop() }

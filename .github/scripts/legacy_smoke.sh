@@ -5,7 +5,7 @@ work="$1"
 pkg=dev.anilbeesetti.nextplayer.j7mod
 activity=dev.anilbeesetti.nextplayer.feature.player.PlayerActivity
 mkdir -p "$work/logs"
-adb install -r -g "$work"/*universal.apk
+adb install -r -g "$work"/*universal*.apk
 adb shell appops set "$pkg" MANAGE_EXTERNAL_STORAGE allow || true
 adb shell mkdir -p /sdcard/Movies/legacy
 for f in "$work"/samples/*; do adb push "$f" /sdcard/Movies/legacy/ >/dev/null; done
@@ -26,7 +26,7 @@ for f in "$work"/samples/*; do
       [ -z "$id" ] && { echo "$name $mode: not in MediaStore" >> "$summary"; continue; }
       uri="content://media/external/file/$id"
     fi
-    adb shell am start -W -a android.intent.action.VIEW -d "$uri" -t video/x-unknown \
+    timeout 60 adb shell am start -W -a android.intent.action.VIEW -d "$uri" -t video/x-unknown \
       --grant-read-uri-permission -n "$pkg/$activity" > /dev/null
     sleep 25
     adb exec-out screencap -p > "$work/logs/${name}-${mode}.png"
@@ -46,3 +46,15 @@ adb shell content query --uri content://media/external/video/media --projection 
   > "$work/logs/mediastore-video.txt" || true
 adb shell content query --uri content://media/external/file --projection _display_name:mime_type:media_type \
   --where "_data LIKE '%legacy%'" > "$work/logs/mediastore-files.txt" || true
+
+# Re-encode each sample with the Cast transcoder through nextlib's instrumented test.
+adb shell mkdir -p /data/local/tmp/transcode
+for f in "$work"/samples/*; do adb push "$f" /data/local/tmp/transcode/ >/dev/null; done
+adb logcat -c
+echo "----- transcoder test starting"
+(cd ../nextlib && timeout 1800 ./gradlew :media3ext:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegTranscoderTest)
+status=$?
+echo "----- transcoder results (exit $status)"
+adb logcat -d | grep -E "FfmpegTranscoder|TestRunner|AndroidRuntime|CCodec|MediaCodec" | tail -150
+exit $status

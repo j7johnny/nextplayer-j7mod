@@ -8,12 +8,15 @@ apply to the nextlib release pinned in `gradle/libs.versions.toml` (`nextlib`), 
   RealAudio Cook, 14.4, 28.8, Sipro and ATRAC3 in RM/RMVB; DivX 3 and MS-MPEG4; WMV 7/9, VC-1,
   WMA 1 and WMA Pro; Sorenson Spark, VP6 and Nellymoser in FLV; SVQ1/SVQ3, MJPEG, Cinepak,
   Theora; MS and IMA ADPCM).
+- `0002-cast-transcoder.patch`: adds `FfmpegTranscoder`, which re-encodes a file to H.264 and
+  AAC in fragmented MP4 while it is streamed, so Cast devices can play RMVB and similar files.
+  Video uses the phone's hardware H.264 encoder through MediaCodec.
 
 To build locally:
 
 ```sh
 git clone --branch v1.12.0-rc02-0.21.0 https://github.com/anilbeesetti/nextlib.git ../nextlib
-git -C ../nextlib apply "$PWD/tools/nextlib-patches/0001-legacy-codecs.patch"
+for patch in tools/nextlib-patches/*.patch; do git -C ../nextlib apply "$PWD/$patch"; done
 ./gradlew :app:assembleDebug -PnextlibPath=../nextlib
 ```
 

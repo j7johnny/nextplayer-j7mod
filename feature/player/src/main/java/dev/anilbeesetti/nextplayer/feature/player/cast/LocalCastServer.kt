@@ -3,6 +3,7 @@ package dev.anilbeesetti.nextplayer.feature.player.cast
 import android.content.Context
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import androidx.core.content.getSystemService
 import androidx.media3.common.C
@@ -14,7 +15,9 @@ import androidx.media3.datasource.DataSpec
 import com.google.common.io.ByteStreams
 import dev.anilbeesetti.cast.CastSubtitle
 import fi.iki.elonen.NanoHTTPD
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegTranscoder
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
 import java.nio.charset.Charset
 import java.util.UUID
@@ -27,7 +30,14 @@ internal class LocalCastServer(
     private val mimeType: String,
     private val dataSourceFactory: DataSource.Factory,
     private val subtitleCharset: Charset? = null,
+    // Re-encode the video while serving it, for formats the receiver cannot decode.
+    private val transcode: Boolean = false,
 ) : NanoHTTPD(0) {
+    private val appContext = context.applicationContext
+
+    @Volatile
+    private var activeTranscoder: FfmpegTranscoder? = null
+
     private val wakeLock = context.getSystemService<PowerManager>()
         ?.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
@@ -149,6 +159,8 @@ internal class LocalCastServer(
         try {
             super.stop()
         } finally {
+            activeTranscoder?.let { runCatching { it.close() } }
+            activeTranscoder = null
             setPlaybackActive(false)
         }
     }
@@ -190,12 +202,21 @@ internal class LocalCastServer(
             }
         }
         if (subtitle != null) {
-            val body = if (session.method == Method.HEAD) byteArrayOf() else subtitle
+            val shiftMs = session.parameters["shift"]?.firstOrNull()?.toLongOrNull() ?: 0L
+            val shifted = if (shiftMs > 0) {
+                shiftWebVtt(
+                    subtitle,
+                    shiftMs,
+                )
+            } else {
+                subtitle
+            }
+            val body = if (session.method == Method.HEAD) byteArrayOf() else shifted
             return newFixedLengthResponse(
                 Response.Status.OK,
                 "text/vtt; charset=utf-8",
                 ByteArrayInputStream(body),
-                subtitle.size.toLong(),
+                shifted.size.toLong(),
             ).apply {
                 addHeader(
                     "Access-Control-Allow-Origin",
@@ -207,6 +228,7 @@ internal class LocalCastServer(
                 )
             }
         }
+        if (transcode) return serveTranscoded(session)
         var input: DataSourceInputStream? = null
         return try {
             val total = resourceLength()
@@ -293,6 +315,67 @@ internal class LocalCastServer(
             input?.close()
             error(Response.Status.BAD_REQUEST)
         }
+    }
+
+    // The stream is made while the receiver reads it, so it has no length and no byte ranges.
+    private fun serveTranscoded(session: IHTTPSession): Response {
+        val startMs = session.parameters["start"]?.firstOrNull()?.toLongOrNull()?.coerceAtLeast(0)
+            ?: 0L
+        val stream = if (session.method == Method.HEAD) {
+            ByteArrayInputStream(byteArrayOf())
+        } else {
+            try {
+                openTranscoder(startMs)
+            } catch (_: IOException) {
+                return error(Response.Status.INTERNAL_ERROR)
+            } catch (_: SecurityException) {
+                return error(Response.Status.FORBIDDEN)
+            }
+        }
+        return newChunkedResponse(
+            Response.Status.OK,
+            mimeType,
+            stream,
+        ).apply {
+            addHeader(
+                "Accept-Ranges",
+                "none",
+            )
+            addHeader(
+                "Access-Control-Allow-Origin",
+                "*",
+            )
+            addHeader(
+                "Cache-Control",
+                "no-store",
+            )
+        }
+    }
+
+    private fun openTranscoder(startMs: Long): FfmpegTranscoder {
+        val descriptor = when (uri.scheme) {
+            "file" -> ParcelFileDescriptor.open(
+                File(checkNotNull(uri.path)),
+                ParcelFileDescriptor.MODE_READ_ONLY,
+            )
+
+            else -> appContext.contentResolver.openFileDescriptor(
+                uri,
+                "r",
+            )
+        } ?: throw IOException("Cannot open $uri")
+        val transcoder = descriptor.use {
+            FfmpegTranscoder.open(
+                it,
+                startMs * 1000,
+            )
+        }
+        // The hardware encoder runs few sessions at once; a new request replaces the old stream.
+        synchronized(this) {
+            activeTranscoder?.let { previous -> runCatching { previous.close() } }
+            activeTranscoder = transcoder
+        }
+        return transcoder
     }
 
     private companion object {

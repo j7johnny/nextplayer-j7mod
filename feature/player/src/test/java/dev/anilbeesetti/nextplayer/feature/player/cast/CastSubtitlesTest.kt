@@ -77,4 +77,18 @@ class CastSubtitlesTest {
             ).toString(Charsets.UTF_8),
         )
     }
+
+    @Test
+    fun reencodedStreamSubtitlesStartAtTheStreamStart() {
+        val vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nfirst\n\n" +
+            "00:00:05.000 --> 00:00:08.000 line:90%\nsecond\n\n01:00:00.000 --> 01:00:01.000\nlate\n"
+        assertEquals(
+            "WEBVTT\n\n00:00:00.000 --> 00:00:02.000 line:90%\nsecond\n\n" +
+                "00:59:54.000 --> 00:59:55.000\nlate\n",
+            shiftWebVtt(
+                vtt.toByteArray(),
+                6_000,
+            ).decodeToString(),
+        )
+    }
 }

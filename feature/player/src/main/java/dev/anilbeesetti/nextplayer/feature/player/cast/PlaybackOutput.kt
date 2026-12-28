@@ -27,6 +27,7 @@ import dev.anilbeesetti.nextplayer.feature.player.service.PlaybackConnection
 import dev.anilbeesetti.nextplayer.feature.player.service.PlaybackPresentation
 import dev.anilbeesetti.nextplayer.feature.player.service.RequestHeadersDataSourceFactory
 import dev.anilbeesetti.nextplayer.feature.player.service.containerMimeType
+import dev.anilbeesetti.nextplayer.feature.player.service.isLegacyContainer
 import dev.anilbeesetti.nextplayer.feature.player.service.toSubtitleCharset
 import dev.anilbeesetti.nextplayer.feature.player.utils.apiHeaders
 import java.io.EOFException
@@ -115,8 +116,14 @@ internal class PlaybackOutput(
         val item = localPlayer.currentMediaItem ?: return false
         val configuration = item.localConfiguration ?: return false
         if (!item.canCastDirectly()) return false
-        val mime = item.containerMimeType(context)
-            ?.takeUnless { it == "application/octet-stream" } ?: "video/mp4"
+        // Cast devices cannot decode RealMedia and the like, so the phone re-encodes those.
+        val transcode = item.needsCastTranscode(context)
+        val mime = if (transcode) {
+            "video/mp4"
+        } else {
+            item.containerMimeType(context)
+                ?.takeUnless { it == "application/octet-stream" } ?: "video/mp4"
+        }
         if (!item.canCastDirectly(mime)) return false
         val wasPlaying = active?.let { it.player?.playWhenReady ?: it.wasPlaying }
             ?: (localPlayer.playWhenReady || resumeAfterFailure)
@@ -130,6 +137,7 @@ internal class PlaybackOutput(
             context = context,
             uri = configuration.uri,
             mimeType = mime,
+            transcode = transcode,
             subtitleCharset = subtitleTextEncoding().toSubtitleCharset(),
             dataSourceFactory = RequestHeadersDataSourceFactory(
                 dataSourceFactory,
@@ -212,7 +220,9 @@ internal class PlaybackOutput(
                     val selectedAudio = audioTracks.firstOrNull {
                         it.number == choices?.audioNumber
                     }
-                    val loadedMedia = if (selectedAudio == null) {
+                    val loadedMedia = if (transcode) {
+                        media.transcodedFrom(position)
+                    } else if (selectedAudio == null) {
                         media
                     } else {
                         media.copy(
@@ -224,7 +234,7 @@ internal class PlaybackOutput(
                     }
                     val status = channel.load(
                         loadedMedia,
-                        positionMs = position,
+                        positionMs = if (transcode) 0 else position,
                         autoplay = transfer.wasPlaying,
                     )
                     Triple(
@@ -259,6 +269,7 @@ internal class PlaybackOutput(
                             it,
                         )
                     },
+                    transcodedFrom = if (transcode) media::transcodedFrom else null,
                 ) {
                     if (active === transfer) {
                         fail(
@@ -473,6 +484,19 @@ internal class PlaybackOutput(
 private fun Exception.canRecoverCast(): Boolean =
     this is SocketException || this is SocketTimeoutException || this is EOFException ||
         this is CastConnectionClosedException
+
+/** Whether the phone has to re-encode this item for a Cast device to play it. */
+internal fun MediaItem.needsCastTranscode(context: Context): Boolean =
+    localConfiguration?.uri?.scheme in setOf(
+        "file",
+        "content",
+    ) && isLegacyContainer(context)
+
+/** The re-encoded stream from [positionMs], with subtitles moved to its zero-based timeline. */
+internal fun CastMedia.transcodedFrom(positionMs: Long): CastMedia = copy(
+    url = "$url?start=$positionMs",
+    subtitles = subtitles.map { it.copy(url = "${it.url}?shift=$positionMs") },
+)
 
 @UnstableApi
 internal fun MediaItem.canCastDirectly(mimeType: String? = localConfiguration?.mimeType): Boolean {

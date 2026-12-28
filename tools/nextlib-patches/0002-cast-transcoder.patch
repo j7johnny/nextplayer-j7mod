@@ -1,0 +1,879 @@
+From 44d23aa0156cbce1cc7e12efb1d0cf878958effd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 13:01:24 +0000
+Subject: [PATCH] Re-encode legacy video for Cast receivers
+
+Adds FfmpegTranscoder, which decodes a local file with FFmpeg and
+re-encodes it as fragmented MP4 with the device's hardware H.264 encoder
+and FFmpeg's AAC encoder, pulled in chunks so it can be streamed while
+it is made. The FFmpeg build gains JNI/MediaCodec support, the H.264
+MediaCodec and AAC encoders, and the MP4 muxer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ffmpeg/setup.sh                               |   5 +
+ .../ffdecoder/FfmpegTranscoderTest.kt         | 135 ++++
+ media3ext/src/main/cpp/CMakeLists.txt         |   3 +-
+ media3ext/src/main/cpp/fftranscode.cpp        | 611 ++++++++++++++++++
+ .../media3ext/ffdecoder/FfmpegTranscoder.kt   |  59 ++
+ 5 files changed, 812 insertions(+), 1 deletion(-)
+ create mode 100644 media3ext/src/androidTest/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoderTest.kt
+ create mode 100644 media3ext/src/main/cpp/fftranscode.cpp
+ create mode 100644 media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoder.kt
+
+diff --git a/ffmpeg/setup.sh b/ffmpeg/setup.sh
+index 773a1b6..e545db0 100755
+--- a/ffmpeg/setup.sh
++++ b/ffmpeg/setup.sh
+@@ -182,6 +182,11 @@ function buildFfmpeg() {
+     COMMON_OPTIONS="${COMMON_OPTIONS} --enable-decoder=${decoder}"
+   done
+ 
++  # Re-encoding for Cast receivers that cannot decode a file's formats: the device's hardware
++  # H.264 encoder (through the NDK), FFmpeg's AAC encoder and fragmented MP4 output.
++  COMMON_OPTIONS="${COMMON_OPTIONS} --enable-jni --enable-mediacodec --enable-encoder=h264_mediacodec,aac"
++  COMMON_OPTIONS="${COMMON_OPTIONS} --enable-muxer=mp4 --enable-bsf=extract_extradata,h264_metadata"
++
+   # Build FFmpeg for each architecture and platform
+   for ABI in $ANDROID_ABIS; do
+     EXTRA_BUILD_CONFIGURATION_FLAGS=""
+diff --git a/media3ext/src/androidTest/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoderTest.kt b/media3ext/src/androidTest/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoderTest.kt
+new file mode 100644
+index 0000000..92e3a33
+--- /dev/null
++++ b/media3ext/src/androidTest/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoderTest.kt
+@@ -0,0 +1,135 @@
++package io.github.anilbeesetti.nextlib.media3ext.ffdecoder
++
++import android.media.MediaExtractor
++import android.media.MediaFormat
++import android.os.ParcelFileDescriptor
++import android.util.Log
++import androidx.test.platform.app.InstrumentationRegistry
++import java.io.File
++import org.junit.Assert.assertTrue
++import org.junit.Assume.assumeTrue
++import org.junit.Test
++
++/**
++ * Re-encodes the samples a CI job pushes to /data/local/tmp/transcode and checks that the output
++ * is H.264 and AAC in MP4, both from the start and from a later position.
++ */
++class FfmpegTranscoderTest {
++    private val instrumentation = InstrumentationRegistry.getInstrumentation()
++    private val cacheDir = instrumentation.targetContext.cacheDir
++
++    @Test
++    fun reencodesSamplesToH264AndAac() {
++        val names = shell("ls $SAMPLES").lines().map(String::trim).filter(String::isNotEmpty)
++        assumeTrue("No samples in $SAMPLES", names.isNotEmpty())
++        for (name in names) {
++            val input = File(cacheDir, name)
++            input.outputStream().use { out -> shellStream("cat $SAMPLES/$name").use { it.copyTo(out) } }
++            for (startUs in listOf(0L, 5_000_000L)) {
++                val output = File(cacheDir, "$name-$startUs.mp4")
++                val started = System.nanoTime()
++                Log.i(TAG, "$name from ${startUs / 1000} ms: starting")
++                var failure: Throwable? = null
++                val worker = Thread {
++                    try {
++                        transcode(input, output, startUs)
++                    } catch (error: Throwable) {
++                        failure = error
++                    }
++                }
++                worker.start()
++                worker.join(TIMEOUT_MS)
++                val seconds = (System.nanoTime() - started) / 1e9
++                assertTrue(
++                    "$name: still running after ${TIMEOUT_MS / 1000} s with ${output.length()} bytes",
++                    !worker.isAlive,
++                )
++                failure?.let { throw AssertionError("$name from ${startUs / 1000} ms", it) }
++                val result = inspect(output)
++                Log.i(TAG, "$name from ${startUs / 1000} ms: $result in ${"%.1f".format(seconds)} s")
++                assertTrue("$name: $result", result.videoMime == MediaFormat.MIMETYPE_VIDEO_AVC)
++                assertTrue("$name: $result", result.audioMime == MediaFormat.MIMETYPE_AUDIO_AAC)
++                assertTrue("$name: $result", result.videoSamples >= 10)
++                assertTrue("$name: $result", result.firstVideoUs in 0..500_000)
++            }
++        }
++    }
++
++    private fun transcode(input: File, output: File, startUs: Long) {
++        ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY).use { file ->
++            FfmpegTranscoder.open(file, startUs).use { stream ->
++                Log.i(TAG, "${input.name}: transcoder open")
++                output.outputStream().use { out ->
++                    val buffer = ByteArray(64 * 1024)
++                    var total = 0L
++                    var logged = 0L
++                    while (total < MAX_OUTPUT) {
++                        val count = stream.read(buffer, 0, buffer.size)
++                        if (count < 0) break
++                        out.write(buffer, 0, count)
++                        total += count
++                        if (total - logged >= 512 * 1024) {
++                            logged = total
++                            Log.i(TAG, "${input.name}: $total bytes")
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    private data class Result(
++        val videoMime: String?,
++        val audioMime: String?,
++        val videoSamples: Int,
++        val firstVideoUs: Long,
++        val lastVideoUs: Long,
++        val bytes: Long,
++    )
++
++    private fun inspect(file: File): Result {
++        val extractor = MediaExtractor()
++        try {
++            extractor.setDataSource(file.path)
++            var videoTrack = -1
++            var videoMime: String? = null
++            var audioMime: String? = null
++            for (i in 0 until extractor.trackCount) {
++                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)
++                if (mime?.startsWith("video/") == true) {
++                    videoTrack = i
++                    videoMime = mime
++                } else if (mime?.startsWith("audio/") == true) {
++                    audioMime = mime
++                }
++            }
++            var samples = 0
++            var first = -1L
++            var last = -1L
++            if (videoTrack >= 0) {
++                extractor.selectTrack(videoTrack)
++                while (extractor.sampleTime >= 0) {
++                    if (first < 0) first = extractor.sampleTime
++                    last = extractor.sampleTime
++                    samples++
++                    if (!extractor.advance()) break
++                }
++            }
++            return Result(videoMime, audioMime, samples, first, last, file.length())
++        } finally {
++            extractor.release()
++        }
++    }
++
++    private fun shell(command: String): String = shellStream(command).use { it.readBytes().decodeToString() }
++
++    private fun shellStream(command: String) =
++        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
++
++    private companion object {
++        const val TAG = "FfmpegTranscoderTest"
++        const val SAMPLES = "/data/local/tmp/transcode"
++        const val MAX_OUTPUT = 3L * 1024 * 1024
++        const val TIMEOUT_MS = 120_000L
++    }
++}
+diff --git a/media3ext/src/main/cpp/CMakeLists.txt b/media3ext/src/main/cpp/CMakeLists.txt
+index 3035483..b165e47 100644
+--- a/media3ext/src/main/cpp/CMakeLists.txt
++++ b/media3ext/src/main/cpp/CMakeLists.txt
+@@ -40,7 +40,8 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
+         ffaudio.cpp
+         ffvideo.cpp
+         fftext.cpp
+-        ffextractor.cpp)
++        ffextractor.cpp
++        fftranscode.cpp)
+ 
+ set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
+ 
+diff --git a/media3ext/src/main/cpp/fftranscode.cpp b/media3ext/src/main/cpp/fftranscode.cpp
+new file mode 100644
+index 0000000..21196fa
+--- /dev/null
++++ b/media3ext/src/main/cpp/fftranscode.cpp
+@@ -0,0 +1,611 @@
++// Transcodes a local file to fragmented MP4 (H.264 + AAC) for devices that cannot decode its
++// formats, such as Chromecast with RealMedia. Output is pulled in chunks, so the caller can stream
++// it over HTTP while it is produced. Timestamps start at zero from the requested start position.
++#include <jni.h>
++#include <algorithm>
++#include <cerrno>
++#include <cstdint>
++#include <cstring>
++#include <string>
++#include <vector>
++#include <unistd.h>
++#include <sys/stat.h>
++#ifdef __ANDROID__
++#include <android/log.h>
++#define TLOG(...) __android_log_print(ANDROID_LOG_INFO, "FfmpegTranscoder", __VA_ARGS__)
++#else
++#include <cstdio>
++#define TLOG(...) (fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
++#endif
++extern "C" {
++#include <libavcodec/avcodec.h>
++#include <libavcodec/bsf.h>
++#include <libavformat/avformat.h>
++#include <libavutil/audio_fifo.h>
++#include <libavutil/channel_layout.h>
++#include <libavutil/imgutils.h>
++#include <libavutil/opt.h>
++#include <libavutil/time.h>
++#include <libswresample/swresample.h>
++#include <libswscale/swscale.h>
++}
++
++namespace {
++constexpr int kIoBufferSize = 64 * 1024;
++constexpr int kMaxWidth = 1920;
++constexpr int kMaxHeight = 1080;
++constexpr int kAudioRate = 48000;
++
++struct Transcoder {
++    int fd = -1;
++    AVFormatContext *in = nullptr;
++    AVIOContext *inIo = nullptr;
++    AVFormatContext *out = nullptr;
++    AVIOContext *outIo = nullptr;
++    AVCodecContext *videoDecoder = nullptr, *audioDecoder = nullptr;
++    AVCodecContext *videoEncoder = nullptr, *audioEncoder = nullptr;
++    AVStream *videoOut = nullptr, *audioOut = nullptr;
++    SwsContext *scaler = nullptr;
++    SwrContext *resampler = nullptr;
++    AVAudioFifo *fifo = nullptr;
++    AVPacket *packet = nullptr, *encoded = nullptr;
++    AVFrame *frame = nullptr, *scaled = nullptr, *audioFrame = nullptr;
++    int videoIndex = -1, audioIndex = -1;
++    int scalerWidth = 0, scalerHeight = 0, scalerFormat = -1;
++    int64_t startUs = 0;
++    int64_t lastVideoPts = AV_NOPTS_VALUE;
++    int64_t nextAudioPts = AV_NOPTS_VALUE;
++    std::vector<uint8_t> output;
++    size_t outputPos = 0;
++    // The MP4 header needs the H.264 parameter sets, which arrive with the first video packet.
++    bool headerWritten = false;
++    std::vector<AVPacket *> waiting;
++    bool inputEnded = false, finished = false;
++    std::string error;
++
++    ~Transcoder() {
++        for (AVPacket *queued : waiting) av_packet_free(&queued);
++        av_frame_free(&frame);
++        av_frame_free(&scaled);
++        av_frame_free(&audioFrame);
++        av_packet_free(&packet);
++        av_packet_free(&encoded);
++        sws_freeContext(scaler);
++        swr_free(&resampler);
++        if (fifo) av_audio_fifo_free(fifo);
++        avcodec_free_context(&videoDecoder);
++        avcodec_free_context(&audioDecoder);
++        avcodec_free_context(&videoEncoder);
++        avcodec_free_context(&audioEncoder);
++        avformat_close_input(&in);
++        if (inIo) av_freep(&inIo->buffer);
++        avio_context_free(&inIo);
++        if (out) avformat_free_context(out);
++        if (outIo) av_freep(&outIo->buffer);
++        avio_context_free(&outIo);
++        if (fd >= 0) close(fd);
++    }
++};
++
++int readFd(void *opaque, uint8_t *buffer, int size) {
++    auto *t = static_cast<Transcoder *>(opaque);
++    ssize_t count;
++    do { count = read(t->fd, buffer, size); } while (count < 0 && errno == EINTR);
++    if (count == 0) return AVERROR_EOF;
++    return count < 0 ? AVERROR(errno) : static_cast<int>(count);
++}
++
++int64_t seekFd(void *opaque, int64_t offset, int whence) {
++    auto *t = static_cast<Transcoder *>(opaque);
++    if (whence == AVSEEK_SIZE) {
++        struct stat info{};
++        return fstat(t->fd, &info) == 0 ? static_cast<int64_t>(info.st_size) : AVERROR(errno);
++    }
++    off64_t result = lseek64(t->fd, offset, whence & ~AVSEEK_FORCE);
++    return result < 0 ? AVERROR(errno) : result;
++}
++
++int writeOutput(void *opaque, const uint8_t *buffer, int size) {
++    auto *t = static_cast<Transcoder *>(opaque);
++    t->output.insert(t->output.end(), buffer, buffer + size);
++    return size;
++}
++
++bool fail(Transcoder *t, const char *what, int code) {
++    char detail[AV_ERROR_MAX_STRING_SIZE] = {};
++    if (code) av_strerror(code, detail, sizeof(detail));
++    t->error = std::string(what) + (code ? std::string(": ") + detail : "");
++    TLOG("%s", t->error.c_str());
++    return false;
++}
++
++AVCodecContext *openDecoder(AVStream *stream) {
++    const AVCodec *codec = avcodec_find_decoder(stream->codecpar->codec_id);
++    if (!codec) return nullptr;
++    AVCodecContext *context = avcodec_alloc_context3(codec);
++    if (!context) return nullptr;
++    if (avcodec_parameters_to_context(context, stream->codecpar) < 0) {
++        avcodec_free_context(&context);
++        return nullptr;
++    }
++    context->pkt_timebase = stream->time_base;
++    context->thread_count = 0;
++    if (avcodec_open2(context, codec, nullptr) < 0) avcodec_free_context(&context);
++    return context;
++}
++
++// Fits the picture in 1080p and keeps both sides even, as hardware encoders require.
++void targetSize(int width, int height, int *outWidth, int *outHeight) {
++    double scale = std::min({1.0, static_cast<double>(kMaxWidth) / width,
++                             static_cast<double>(kMaxHeight) / height});
++    *outWidth = std::max(2, static_cast<int>(width * scale) & ~1);
++    *outHeight = std::max(2, static_cast<int>(height * scale) & ~1);
++}
++
++bool openVideoEncoder(Transcoder *t, const char *encoderName) {
++    AVStream *stream = t->in->streams[t->videoIndex];
++    int width = t->videoDecoder->width, height = t->videoDecoder->height;
++    if (width <= 0 || height <= 0) return fail(t, "Unknown video size", 0);
++    const AVCodec *codec = avcodec_find_encoder_by_name(encoderName);
++    if (!codec) return fail(t, "No H.264 encoder", 0);
++    AVCodecContext *encoder = avcodec_alloc_context3(codec);
++    if (!encoder) return fail(t, "Cannot allocate video encoder", AVERROR(ENOMEM));
++    t->videoEncoder = encoder;
++    targetSize(width, height, &encoder->width, &encoder->height);
++    AVRational rate = av_guess_frame_rate(t->in, stream, nullptr);
++    if (rate.num <= 0 || rate.den <= 0 || av_q2d(rate) > 120) rate = {25, 1};
++    encoder->framerate = rate;
++    encoder->time_base = {1, 1000};
++    // Hardware encoders take NV12 most widely; fall back to the encoder's first software format.
++    encoder->pix_fmt = AV_PIX_FMT_NV12;
++    const void *formats = nullptr;
++    int formatCount = 0;
++    if (avcodec_get_supported_config(nullptr, codec, AV_CODEC_CONFIG_PIX_FORMAT, 0, &formats,
++                                     &formatCount) >= 0 && formats && formatCount > 0) {
++        auto *list = static_cast<const AVPixelFormat *>(formats);
++        bool nv12 = std::find(list, list + formatCount, AV_PIX_FMT_NV12) != list + formatCount;
++        bool yuv420 = std::find(list, list + formatCount, AV_PIX_FMT_YUV420P) != list + formatCount;
++        if (!nv12) encoder->pix_fmt = yuv420 ? AV_PIX_FMT_YUV420P : list[0];
++    }
++    encoder->bit_rate = std::max<int64_t>(2'000'000,
++                                          static_cast<int64_t>(encoder->width) * encoder->height * 4);
++    encoder->gop_size = std::max(1, static_cast<int>(av_q2d(rate) * 2));
++    encoder->sample_aspect_ratio = t->videoDecoder->sample_aspect_ratio;
++    // No global header: MediaCodec would encode a dummy frame for it, and some encoders take no
++    // input after that. The parameter sets are read from the first packet instead.
++    TLOG("Opening %s for %dx%d at %.2f fps", encoderName, encoder->width, encoder->height,
++         av_q2d(rate));
++    int result = avcodec_open2(encoder, codec, nullptr);
++    if (result < 0) return fail(t, "Cannot open H.264 encoder", result);
++    TLOG("Opened %s, %d bytes of codec config", encoderName, encoder->extradata_size);
++    t->videoOut = avformat_new_stream(t->out, nullptr);
++    if (!t->videoOut) return fail(t, "Cannot add video stream", AVERROR(ENOMEM));
++    avcodec_parameters_from_context(t->videoOut->codecpar, encoder);
++    t->videoOut->time_base = encoder->time_base;
++    t->videoOut->sample_aspect_ratio = encoder->sample_aspect_ratio;
++    t->scaled = av_frame_alloc();
++    if (!t->scaled) return fail(t, "Cannot allocate frame", AVERROR(ENOMEM));
++    t->scaled->format = encoder->pix_fmt;
++    t->scaled->width = encoder->width;
++    t->scaled->height = encoder->height;
++    result = av_frame_get_buffer(t->scaled, 0);
++    return result < 0 ? fail(t, "Cannot allocate frame", result) : true;
++}
++
++bool openAudioEncoder(Transcoder *t) {
++    const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_AAC);
++    if (!codec) return fail(t, "No AAC encoder", 0);
++    AVCodecContext *encoder = avcodec_alloc_context3(codec);
++    if (!encoder) return fail(t, "Cannot allocate audio encoder", AVERROR(ENOMEM));
++    t->audioEncoder = encoder;
++    encoder->sample_rate = kAudioRate;
++    av_channel_layout_default(&encoder->ch_layout, 2);
++    encoder->sample_fmt = AV_SAMPLE_FMT_FLTP;
++    encoder->bit_rate = 160'000;
++    encoder->time_base = {1, kAudioRate};
++    encoder->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
++    int result = avcodec_open2(encoder, codec, nullptr);
++    if (result < 0) return fail(t, "Cannot open AAC encoder", result);
++    t->audioOut = avformat_new_stream(t->out, nullptr);
++    if (!t->audioOut) return fail(t, "Cannot add audio stream", AVERROR(ENOMEM));
++    avcodec_parameters_from_context(t->audioOut->codecpar, encoder);
++    t->audioOut->time_base = encoder->time_base;
++    AVChannelLayout inputLayout;
++    if (t->audioDecoder->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC ||
++        t->audioDecoder->ch_layout.nb_channels <= 0) {
++        av_channel_layout_default(&inputLayout, std::max(1, t->audioDecoder->ch_layout.nb_channels));
++    } else {
++        av_channel_layout_copy(&inputLayout, &t->audioDecoder->ch_layout);
++    }
++    result = swr_alloc_set_opts2(&t->resampler, &encoder->ch_layout, encoder->sample_fmt,
++                                 encoder->sample_rate, &inputLayout, t->audioDecoder->sample_fmt,
++                                 t->audioDecoder->sample_rate, 0, nullptr);
++    av_channel_layout_uninit(&inputLayout);
++    if (result < 0 || swr_init(t->resampler) < 0) return fail(t, "Cannot convert audio", result);
++    t->fifo = av_audio_fifo_alloc(encoder->sample_fmt, encoder->ch_layout.nb_channels,
++                                  encoder->frame_size * 4);
++    t->audioFrame = av_frame_alloc();
++    if (!t->fifo || !t->audioFrame) return fail(t, "Cannot allocate audio buffer", AVERROR(ENOMEM));
++    return true;
++}
++
++// Copies the H.264 parameter sets from a packet into the output stream's codec parameters.
++bool takeExtradata(Transcoder *t, const AVPacket *packet) {
++    size_t size = 0;
++    const uint8_t *data = av_packet_get_side_data(packet, AV_PKT_DATA_NEW_EXTRADATA, &size);
++    AVPacket *copy = nullptr;
++    AVBSFContext *bsf = nullptr;
++    if (!data || size == 0) {
++        const AVBitStreamFilter *filter = av_bsf_get_by_name("extract_extradata");
++        if (filter && av_bsf_alloc(filter, &bsf) >= 0 &&
++            avcodec_parameters_copy(bsf->par_in, t->videoOut->codecpar) >= 0) {
++            bsf->time_base_in = t->videoEncoder->time_base;
++            copy = av_packet_clone(packet);
++            if (copy && av_bsf_init(bsf) >= 0 && av_bsf_send_packet(bsf, copy) >= 0 &&
++                av_bsf_receive_packet(bsf, copy) >= 0) {
++                data = av_packet_get_side_data(copy, AV_PKT_DATA_NEW_EXTRADATA, &size);
++            }
++        }
++    }
++    bool ok = data && size > 0;
++    if (ok) {
++        AVCodecParameters *par = t->videoOut->codecpar;
++        av_freep(&par->extradata);
++        par->extradata = static_cast<uint8_t *>(av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE));
++        ok = par->extradata != nullptr;
++        if (ok) {
++            memcpy(par->extradata, data, size);
++            par->extradata_size = static_cast<int>(size);
++        }
++    }
++    av_packet_free(&copy);
++    av_bsf_free(&bsf);
++    TLOG("Codec config from first packet: %zu bytes", ok ? size : 0);
++    return ok || fail(t, "No H.264 codec config", 0);
++}
++
++bool writeHeader(Transcoder *t) {
++    AVDictionary *options = nullptr;
++    // Fragments let the receiver start playing before the whole file exists.
++    av_dict_set(&options, "movflags", "frag_keyframe+empty_moov+default_base_moof", 0);
++    int result = avformat_write_header(t->out, &options);
++    av_dict_free(&options);
++    if (result < 0) return fail(t, "Cannot start output", result);
++    t->headerWritten = true;
++    TLOG("Output started from %lld us", static_cast<long long>(t->startUs));
++    for (AVPacket *queued : t->waiting) {
++        result = av_interleaved_write_frame(t->out, queued);
++        av_packet_free(&queued);
++        if (result < 0) {
++            t->waiting.clear();
++            return fail(t, "Cannot write output", result);
++        }
++    }
++    t->waiting.clear();
++    return true;
++}
++
++bool writePackets(Transcoder *t, AVCodecContext *encoder, AVStream *stream) {
++    while (true) {
++        int result = avcodec_receive_packet(encoder, t->encoded);
++        if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) return true;
++        if (result < 0) return fail(t, "Cannot encode", result);
++        av_packet_rescale_ts(t->encoded, encoder->time_base, stream->time_base);
++        t->encoded->stream_index = stream->index;
++        if (!t->headerWritten) {
++            if (stream == t->videoOut) {
++                if (!takeExtradata(t, t->encoded) || !writeHeader(t)) return false;
++            } else {
++                AVPacket *queued = av_packet_clone(t->encoded);
++                av_packet_unref(t->encoded);
++                if (!queued) return fail(t, "Out of memory", AVERROR(ENOMEM));
++                t->waiting.push_back(queued);
++                continue;
++            }
++        }
++        result = av_interleaved_write_frame(t->out, t->encoded);
++        if (result < 0) return fail(t, "Cannot write output", result);
++    }
++}
++
++bool encode(Transcoder *t, AVCodecContext *encoder, AVStream *stream, AVFrame *input) {
++    // A hardware encoder can be briefly full; give up if it takes no input for ten seconds.
++    int64_t deadline = av_gettime_relative() + 10 * AV_TIME_BASE;
++    while (true) {
++        int result = avcodec_send_frame(encoder, input);
++        if (result == AVERROR(EAGAIN)) {
++            if (!writePackets(t, encoder, stream)) return false;
++            if (av_gettime_relative() > deadline) return fail(t, "The encoder stopped taking input", 0);
++            av_usleep(1000);
++            continue;
++        }
++        if (result < 0 && result != AVERROR_EOF) return fail(t, "Cannot encode", result);
++        return writePackets(t, encoder, stream);
++    }
++}
++
++bool encodeVideoFrame(Transcoder *t, AVFrame *decoded) {
++    int64_t pts = decoded->best_effort_timestamp;
++    if (pts == AV_NOPTS_VALUE) pts = decoded->pts;
++    AVRational timeBase = t->in->streams[t->videoIndex]->time_base;
++    int64_t us = pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(pts, timeBase, AV_TIME_BASE_Q);
++    if (us != AV_NOPTS_VALUE && us < t->startUs) return true;
++    if (!t->scaler || t->scalerWidth != decoded->width || t->scalerHeight != decoded->height ||
++        t->scalerFormat != decoded->format) {
++        sws_freeContext(t->scaler);
++        t->scaler = sws_getContext(decoded->width, decoded->height,
++                                   static_cast<AVPixelFormat>(decoded->format),
++                                   t->scaled->width, t->scaled->height,
++                                   static_cast<AVPixelFormat>(t->scaled->format),
++                                   SWS_BILINEAR, nullptr, nullptr, nullptr);
++        if (!t->scaler) return fail(t, "Cannot scale video", 0);
++        t->scalerWidth = decoded->width;
++        t->scalerHeight = decoded->height;
++        t->scalerFormat = decoded->format;
++    }
++    int result = av_frame_make_writable(t->scaled);
++    if (result < 0) return fail(t, "Cannot scale video", result);
++    sws_scale(t->scaler, decoded->data, decoded->linesize, 0, decoded->height,
++              t->scaled->data, t->scaled->linesize);
++    int64_t outPts = us == AV_NOPTS_VALUE
++                     ? AV_NOPTS_VALUE
++                     : av_rescale_q(us - t->startUs, AV_TIME_BASE_Q, t->videoEncoder->time_base);
++    if (outPts == AV_NOPTS_VALUE) {
++        outPts = t->lastVideoPts == AV_NOPTS_VALUE ? 0 : t->lastVideoPts +
++            av_rescale_q(1, av_inv_q(t->videoEncoder->framerate), t->videoEncoder->time_base);
++    }
++    if (t->lastVideoPts != AV_NOPTS_VALUE && outPts <= t->lastVideoPts) outPts = t->lastVideoPts + 1;
++    t->lastVideoPts = outPts;
++    t->scaled->pts = outPts;
++    return encode(t, t->videoEncoder, t->videoOut, t->scaled);
++}
++
++bool drainAudioFifo(Transcoder *t, bool flush) {
++    int frameSize = t->audioEncoder->frame_size > 0 ? t->audioEncoder->frame_size : 1024;
++    while (av_audio_fifo_size(t->fifo) >= frameSize ||
++           (flush && av_audio_fifo_size(t->fifo) > 0)) {
++        int samples = std::min(frameSize, av_audio_fifo_size(t->fifo));
++        av_frame_unref(t->audioFrame);
++        t->audioFrame->nb_samples = frameSize;
++        t->audioFrame->format = t->audioEncoder->sample_fmt;
++        t->audioFrame->sample_rate = t->audioEncoder->sample_rate;
++        av_channel_layout_copy(&t->audioFrame->ch_layout, &t->audioEncoder->ch_layout);
++        int result = av_frame_get_buffer(t->audioFrame, 0);
++        if (result < 0) return fail(t, "Cannot allocate audio frame", result);
++        av_samples_set_silence(t->audioFrame->data, 0, frameSize,
++                               t->audioEncoder->ch_layout.nb_channels, t->audioEncoder->sample_fmt);
++        av_audio_fifo_read(t->fifo, reinterpret_cast<void **>(t->audioFrame->data), samples);
++        t->audioFrame->pts = t->nextAudioPts;
++        t->nextAudioPts += frameSize;
++        if (!encode(t, t->audioEncoder, t->audioOut, t->audioFrame)) return false;
++    }
++    return true;
++}
++
++bool encodeAudioFrame(Transcoder *t, AVFrame *decoded) {
++    int64_t pts = decoded->best_effort_timestamp;
++    if (pts == AV_NOPTS_VALUE) pts = decoded->pts;
++    AVRational timeBase = t->in->streams[t->audioIndex]->time_base;
++    int64_t us = pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(pts, timeBase, AV_TIME_BASE_Q);
++    if (t->nextAudioPts == AV_NOPTS_VALUE) {
++        // Some containers (RealMedia among them) stamp many audio frames with one time, so audio
++        // starts with the first kept video frame and is then timed by its sample count.
++        bool videoStarted = t->videoIndex < 0 || t->lastVideoPts != AV_NOPTS_VALUE;
++        bool afterStart = us != AV_NOPTS_VALUE && us >= t->startUs;
++        if (!videoStarted && !afterStart) return true;
++        if (t->videoIndex < 0 && us != AV_NOPTS_VALUE && us < t->startUs) return true;
++        int64_t offsetUs = afterStart ? us - t->startUs : 0;
++        if (t->videoIndex >= 0 && t->lastVideoPts != AV_NOPTS_VALUE) {
++            // Never start audio after video already started at zero, or sound would trail.
++            offsetUs = std::min(offsetUs, av_rescale_q(t->lastVideoPts, t->videoEncoder->time_base,
++                                                       AV_TIME_BASE_Q));
++        }
++        t->nextAudioPts = av_rescale_q(offsetUs, AV_TIME_BASE_Q, t->audioEncoder->time_base);
++    }
++    int capacity = swr_get_out_samples(t->resampler, decoded->nb_samples);
++    if (capacity <= 0) return true;
++    uint8_t **converted = nullptr;
++    int result = av_samples_alloc_array_and_samples(&converted, nullptr,
++                                                    t->audioEncoder->ch_layout.nb_channels,
++                                                    capacity, t->audioEncoder->sample_fmt, 0);
++    if (result < 0) return fail(t, "Cannot convert audio", result);
++    int count = swr_convert(t->resampler, converted, capacity,
++                            const_cast<const uint8_t **>(decoded->extended_data),
++                            decoded->nb_samples);
++    if (count > 0) av_audio_fifo_write(t->fifo, reinterpret_cast<void **>(converted), count);
++    av_freep(&converted[0]);
++    av_freep(&converted);
++    if (count < 0) return fail(t, "Cannot convert audio", count);
++    return drainAudioFifo(t, false);
++}
++
++bool decode(Transcoder *t, AVCodecContext *decoder, const AVPacket *input, bool video) {
++    int result = avcodec_send_packet(decoder, input);
++    // A damaged packet should not stop the stream; skip it like a player would.
++    if (result < 0 && result != AVERROR(EAGAIN) && result != AVERROR_EOF) return true;
++    while (true) {
++        result = avcodec_receive_frame(decoder, t->frame);
++        if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) return true;
++        if (result < 0) return true;
++        bool ok = video ? encodeVideoFrame(t, t->frame) : encodeAudioFrame(t, t->frame);
++        av_frame_unref(t->frame);
++        if (!ok) return false;
++    }
++}
++
++bool finish(Transcoder *t) {
++    if (t->videoDecoder && !decode(t, t->videoDecoder, nullptr, true)) return false;
++    if (t->audioDecoder && !decode(t, t->audioDecoder, nullptr, false)) return false;
++    if (t->audioEncoder && !drainAudioFifo(t, true)) return false;
++    if (t->videoEncoder && !encode(t, t->videoEncoder, t->videoOut, nullptr)) return false;
++    if (t->audioEncoder && !encode(t, t->audioEncoder, t->audioOut, nullptr)) return false;
++    if (!t->headerWritten && !writeHeader(t)) return false;
++    int result = av_write_trailer(t->out);
++    if (result < 0) return fail(t, "Cannot finish output", result);
++    avio_flush(t->outIo);
++    t->finished = true;
++    return true;
++}
++
++// Reads one input packet and encodes what it yields.
++bool step(Transcoder *t) {
++    if (t->finished) return true;
++    if (t->inputEnded) return finish(t);
++    int result = av_read_frame(t->in, t->packet);
++    if (result == AVERROR_EOF || result == AVERROR_INVALIDDATA) {
++        // A cut file ends with damaged data; keep what was encoded so far.
++        t->inputEnded = true;
++        return true;
++    }
++    if (result < 0) return fail(t, "Cannot read input", result);
++    bool ok = true;
++    if (t->packet->stream_index == t->videoIndex) {
++        ok = decode(t, t->videoDecoder, t->packet, true);
++    } else if (t->packet->stream_index == t->audioIndex) {
++        ok = decode(t, t->audioDecoder, t->packet, false);
++    }
++    av_packet_unref(t->packet);
++    if (ok) avio_flush(t->outIo);
++    return ok;
++}
++
++bool open(Transcoder *t, int64_t startUs, const char *encoderName) {
++    t->startUs = std::max<int64_t>(0, startUs);
++    auto *inBuffer = static_cast<uint8_t *>(av_malloc(kIoBufferSize));
++    t->inIo = inBuffer ? avio_alloc_context(inBuffer, kIoBufferSize, 0, t, readFd, nullptr, seekFd)
++                       : nullptr;
++    t->in = avformat_alloc_context();
++    t->packet = av_packet_alloc();
++    t->encoded = av_packet_alloc();
++    t->frame = av_frame_alloc();
++    if (!t->inIo || !t->in || !t->packet || !t->encoded || !t->frame) {
++        if (!t->inIo) av_free(inBuffer);
++        return fail(t, "Out of memory", AVERROR(ENOMEM));
++    }
++    t->in->pb = t->inIo;
++    t->in->flags |= AVFMT_FLAG_CUSTOM_IO;
++    AVDictionary *options = nullptr;
++    av_dict_set(&options, "format_whitelist",
++                "mov,matroska,webm,mpeg,mpegts,avi,asf,flv,ogg,rm,wav,mp3,aac,flac,h264,hevc", 0);
++    av_dict_set(&options, "protocol_whitelist", "none", 0);
++    int result = avformat_open_input(&t->in, nullptr, nullptr, &options);
++    av_dict_free(&options);
++    if (result < 0) return fail(t, "Cannot open input", result);
++    result = avformat_find_stream_info(t->in, nullptr);
++    if (result < 0) return fail(t, "Cannot read input", result);
++    t->videoIndex = av_find_best_stream(t->in, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
++    t->audioIndex = av_find_best_stream(t->in, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
++    if (t->videoIndex >= 0) {
++        t->videoDecoder = openDecoder(t->in->streams[t->videoIndex]);
++        if (!t->videoDecoder) t->videoIndex = -1;
++    }
++    if (t->audioIndex >= 0) {
++        t->audioDecoder = openDecoder(t->in->streams[t->audioIndex]);
++        if (!t->audioDecoder) t->audioIndex = -1;
++    }
++    if (t->videoIndex < 0 && t->audioIndex < 0) return fail(t, "No playable streams", 0);
++    TLOG("Input: video %s, audio %s",
++         t->videoDecoder ? t->videoDecoder->codec->name : "none",
++         t->audioDecoder ? t->audioDecoder->codec->name : "none");
++
++    result = avformat_alloc_output_context2(&t->out, nullptr, "mp4", nullptr);
++    if (result < 0) return fail(t, "Cannot create output", result);
++    if (t->videoIndex >= 0 && !openVideoEncoder(t, encoderName)) return false;
++    if (t->audioIndex >= 0 && !openAudioEncoder(t)) return false;
++    auto *outBuffer = static_cast<uint8_t *>(av_malloc(kIoBufferSize));
++    t->outIo = outBuffer ? avio_alloc_context(outBuffer, kIoBufferSize, 1, t, nullptr,
++                                              writeOutput, nullptr)
++                         : nullptr;
++    if (!t->outIo) {
++        av_free(outBuffer);
++        return fail(t, "Out of memory", AVERROR(ENOMEM));
++    }
++    t->outIo->seekable = 0;
++    t->out->pb = t->outIo;
++    t->out->flags |= AVFMT_FLAG_CUSTOM_IO;
++    if (!t->videoOut && !writeHeader(t)) return false;
++    avio_flush(t->outIo);
++
++    if (t->startUs > 0) {
++        // Land on the keyframe before the start; frames before it are decoded and dropped.
++        av_seek_frame(t->in, -1, t->startUs, AVSEEK_FLAG_BACKWARD);
++        if (t->videoDecoder) avcodec_flush_buffers(t->videoDecoder);
++        if (t->audioDecoder) avcodec_flush_buffers(t->audioDecoder);
++    }
++    return true;
++}
++
++#ifdef __ANDROID__
++// FFmpeg's own warnings say why an encoder refused to open; send them to logcat.
++void logFfmpeg(void *context, int level, const char *format, va_list arguments) {
++    if (level > AV_LOG_WARNING) return;
++    char line[1024];
++    int prefix = 1;
++    av_log_format_line(context, level, format, arguments, line, sizeof(line), &prefix);
++    __android_log_print(ANDROID_LOG_WARN, "FfmpegTranscoder", "%s", line);
++}
++#endif
++
++void throwIo(JNIEnv *env, const std::string &message) {
++    if (env->ExceptionCheck()) return;
++    jclass type = env->FindClass("java/io/IOException");
++    env->ThrowNew(type, message.c_str());
++    env->DeleteLocalRef(type);
++}
++}  // namespace
++
++extern "C" JNIEXPORT jlong JNICALL
++Java_io_github_anilbeesetti_nextlib_media3ext_ffdecoder_FfmpegTranscoder_nativeOpen(
++        JNIEnv *env, jclass, jint fd, jlong startUs, jstring encoder) {
++#ifdef __ANDROID__
++    static bool logging = false;
++    if (!logging) {
++        av_log_set_callback(logFfmpeg);
++        logging = true;
++    }
++#endif
++    auto *t = new Transcoder();
++    t->fd = dup(fd);
++    if (t->fd < 0) {
++        delete t;
++        throwIo(env, "Cannot read the file");
++        return 0;
++    }
++    const char *name = env->GetStringUTFChars(encoder, nullptr);
++    std::string encoderName = name ? name : "h264_mediacodec";
++    if (name) env->ReleaseStringUTFChars(encoder, name);
++    if (!open(t, startUs, encoderName.c_str())) {
++        throwIo(env, t->error);
++        delete t;
++        return 0;
++    }
++    return reinterpret_cast<jlong>(t);
++}
++
++extern "C" JNIEXPORT jint JNICALL
++Java_io_github_anilbeesetti_nextlib_media3ext_ffdecoder_FfmpegTranscoder_nativeRead(
++        JNIEnv *env, jclass, jlong handle, jbyteArray buffer, jint offset, jint length) {
++    auto *t = reinterpret_cast<Transcoder *>(handle);
++    if (!t || length <= 0) return 0;
++    while (t->outputPos >= t->output.size() && !t->finished) {
++        t->output.clear();
++        t->outputPos = 0;
++        if (!step(t)) {
++            throwIo(env, t->error);
++            return -1;
++        }
++    }
++    size_t available = t->output.size() - t->outputPos;
++    if (available == 0) return -1;
++    jint count = static_cast<jint>(std::min<size_t>(available, static_cast<size_t>(length)));
++    env->SetByteArrayRegion(buffer, offset, count,
++                            reinterpret_cast<const jbyte *>(t->output.data() + t->outputPos));
++    t->outputPos += count;
++    return count;
++}
++
++extern "C" JNIEXPORT void JNICALL
++Java_io_github_anilbeesetti_nextlib_media3ext_ffdecoder_FfmpegTranscoder_nativeClose(
++        JNIEnv *, jclass, jlong handle) {
++    delete reinterpret_cast<Transcoder *>(handle);
++}
+diff --git a/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoder.kt b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoder.kt
+new file mode 100644
+index 0000000..a465bd7
+--- /dev/null
++++ b/media3ext/src/main/java/io/github/anilbeesetti/nextlib/media3ext/ffdecoder/FfmpegTranscoder.kt
+@@ -0,0 +1,59 @@
++package io.github.anilbeesetti.nextlib.media3ext.ffdecoder
++
++import android.os.ParcelFileDescriptor
++import java.io.IOException
++import java.io.InputStream
++
++/**
++ * Re-encodes a local video file to fragmented MP4 with H.264 video and AAC audio, for receivers
++ * that cannot decode its formats (a Chromecast playing RMVB, for example). Video goes through the
++ * device's hardware H.264 encoder. Read the stream as it is produced; timestamps start at zero from
++ * [startUs].
++ */
++class FfmpegTranscoder private constructor(private var handle: Long) : InputStream() {
++
++    override fun read(): Int {
++        val one = ByteArray(1)
++        return if (read(one, 0, 1) == 1) one[0].toInt() and 0xff else -1
++    }
++
++    @Synchronized
++    override fun read(b: ByteArray, off: Int, len: Int): Int {
++        if (handle == 0L) throw IOException("Transcoder closed")
++        if (off < 0 || len < 0 || len > b.size - off) throw IndexOutOfBoundsException()
++        if (len == 0) return 0
++        return nativeRead(handle, b, off, len)
++    }
++
++    @Synchronized
++    override fun close() {
++        if (handle != 0L) {
++            nativeClose(handle)
++            handle = 0L
++        }
++    }
++
++    companion object {
++        /** Starts transcoding [file] from [startUs]; the descriptor can be closed afterwards. */
++        @JvmStatic
++        @JvmOverloads
++        @Throws(IOException::class)
++        fun open(
++            file: ParcelFileDescriptor,
++            startUs: Long,
++            videoEncoder: String = "h264_mediacodec",
++        ): FfmpegTranscoder {
++            if (!FfmpegLibrary.isAvailable()) throw IOException("FFmpeg is not available")
++            return FfmpegTranscoder(nativeOpen(file.fd, startUs, videoEncoder))
++        }
++
++        @JvmStatic
++        private external fun nativeOpen(fd: Int, startUs: Long, encoder: String): Long
++
++        @JvmStatic
++        private external fun nativeRead(handle: Long, buffer: ByteArray, offset: Int, length: Int): Int
++
++        @JvmStatic
++        private external fun nativeClose(handle: Long)
++    }
++}
+-- 
+2.43.0
+

@@ -68,3 +68,40 @@ private fun timestamp(timeUs: Long): String {
         ms % 1000,
     )
 }
+
+private val VTT_TIMING = Regex(
+    """^((?:\d+:)?\d{2}:\d{2}\.\d{3})(\s+-->\s+)((?:\d+:)?\d{2}:\d{2}\.\d{3})(.*)$""",
+)
+
+/**
+ * Moves every cue [shiftMs] earlier, for a re-encoded stream that starts at that position. Cues
+ * that end before the new start are dropped.
+ */
+internal fun shiftWebVtt(data: ByteArray, shiftMs: Long): ByteArray {
+    val text = data.toString(Charsets.UTF_8)
+    val blocks = text.replace(
+        "\r\n",
+        "\n",
+    ).split(Regex("\n{2,}"))
+    val kept = blocks.mapNotNull { block ->
+        val lines = block.split('\n')
+        val timingIndex = lines.indexOfFirst { VTT_TIMING.matches(it) }
+        if (timingIndex < 0) return@mapNotNull block
+        val match = checkNotNull(VTT_TIMING.matchEntire(lines[timingIndex]))
+        val (start, arrow, end, settings) = match.destructured
+        val endMs = parseVttTime(end) - shiftMs
+        if (endMs <= 0) return@mapNotNull null
+        val startMs = (parseVttTime(start) - shiftMs).coerceAtLeast(0)
+        val timing = timestamp(startMs * 1000) + arrow + timestamp(endMs * 1000) + settings
+        (lines.take(timingIndex) + timing + lines.drop(timingIndex + 1)).joinToString("\n")
+    }
+    return kept.joinToString("\n\n").toByteArray(Charsets.UTF_8)
+}
+
+private fun parseVttTime(value: String): Long {
+    val parts = value.split(':')
+    val seconds = parts.last().split('.')
+    val hours = if (parts.size == 3) parts[0].toLong() else 0L
+    val minutes = parts[parts.size - 2].toLong()
+    return ((hours * 60 + minutes) * 60 + seconds[0].toLong()) * 1000 + seconds[1].toLong()
+}
