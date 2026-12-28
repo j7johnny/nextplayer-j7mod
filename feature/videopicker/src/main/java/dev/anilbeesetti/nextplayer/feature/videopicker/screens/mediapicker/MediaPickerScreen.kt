@@ -1,6 +1,12 @@
 package dev.anilbeesetti.nextplayer.feature.videopicker.screens.mediapicker
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -18,6 +24,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +54,7 @@ import com.google.accompanist.permissions.shouldShowRationale
 import dev.anilbeesetti.nextplayer.core.common.extensions.isTelevision
 import dev.anilbeesetti.nextplayer.core.common.storagePermission
 import dev.anilbeesetti.nextplayer.core.domain.MediaHolder
+import dev.anilbeesetti.nextplayer.core.media.services.UnindexedVideoSource
 import dev.anilbeesetti.nextplayer.core.model.ApplicationPreferences
 import dev.anilbeesetti.nextplayer.core.model.Folder
 import dev.anilbeesetti.nextplayer.core.model.MediaLayoutMode
@@ -57,6 +65,7 @@ import dev.anilbeesetti.nextplayer.core.ui.base.DataState
 import dev.anilbeesetti.nextplayer.core.ui.components.BindTopLevelBottomBarVisible
 import dev.anilbeesetti.nextplayer.core.ui.components.BindTopLevelFab
 import dev.anilbeesetti.nextplayer.core.ui.components.LocalNavigationBottomPadding
+import dev.anilbeesetti.nextplayer.core.ui.components.NextDialog
 import dev.anilbeesetti.nextplayer.core.ui.components.NextTopAppBar
 import dev.anilbeesetti.nextplayer.core.ui.components.TextIconToggleButton
 import dev.anilbeesetti.nextplayer.core.ui.components.TopLevelFabKey
@@ -121,6 +130,37 @@ internal fun MediaPickerScreenContent(
             onAction(MediaPickerAction.OnPermissionAccepted)
         }
         wasPermissionGranted = isPermissionGranted
+    }
+    var showAllFilesPrompt by remember { mutableStateOf(false) }
+    val openAllFilesAccess = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { onAction(MediaPickerAction.Refresh) }
+    LaunchedEffect(
+        permissionState.status.isGranted,
+        state.mediaDataState is DataState.Success,
+        state.preferences.askedAllFilesAccess,
+    ) {
+        // Ask once, on the main screen, after the video permission is in place.
+        showAllFilesPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            !isTv &&
+            state.folderName == null &&
+            permissionState.status.isGranted &&
+            state.mediaDataState is DataState.Success &&
+            !state.preferences.askedAllFilesAccess &&
+            !UnindexedVideoSource.hasAllFilesAccess(context)
+    }
+    if (showAllFilesPrompt) {
+        AllFilesAccessPrompt(
+            onAllow = {
+                showAllFilesPrompt = false
+                onAction(MediaPickerAction.AllFilesAccessAsked)
+                openAllFilesAccess.launchAllFilesAccessSettings(context.packageName)
+            },
+            onDismiss = {
+                showAllFilesPrompt = false
+                onAction(MediaPickerAction.AllFilesAccessAsked)
+            },
+        )
     }
     val lazyGridState = rememberLazyGridState()
     val selectVideoFileLauncher = rememberLauncherForActivityResult(
@@ -405,5 +445,42 @@ private fun MediaPickerLoadingPreview() {
                 ),
             )
         }
+    }
+}
+
+@Composable
+private fun AllFilesAccessPrompt(onAllow: () -> Unit, onDismiss: () -> Unit) {
+    NextDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(R.string.all_files_access_prompt_title)) },
+        content = { Text(text = stringResource(R.string.all_files_access_prompt_text)) },
+        confirmButton = {
+            TextButton(onClick = onAllow) {
+                Text(text = stringResource(R.string.all_files_access_prompt_allow))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.all_files_access_prompt_skip))
+            }
+        },
+    )
+}
+
+private fun ActivityResultLauncher<Intent>.launchAllFilesAccessSettings(packageName: String) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+    try {
+        launch(
+            Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.fromParts(
+                    "package",
+                    packageName,
+                    null,
+                ),
+            ),
+        )
+    } catch (_: ActivityNotFoundException) {
+        launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
     }
 }

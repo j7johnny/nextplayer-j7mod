@@ -660,6 +660,10 @@
     <string name="direct_scan_folder_unsupported">Choose a folder on the device storage, an SD card or a USB drive</string>
     <string name="show_unindexed_videos">Show RMVB and other unlisted videos</string>
     <string name="show_unindexed_videos_desc">Needs access to all files. Folders with a .nomedia file stay hidden; add those above to see them.</string>
+    <string name="all_files_access_prompt_title">Show RMVB and other older videos?</string>
+    <string name="all_files_access_prompt_text">Android does not list RMVB, RM and similar older files as videos. Listing them needs access to all files. Folders with a .nomedia file stay hidden. You can change this later in Settings &gt; Media library.</string>
+    <string name="all_files_access_prompt_allow">Allow</string>
+    <string name="all_files_access_prompt_skip">Not now</string>
     <string name="subtitle_file_label">Subtitles</string>
     <string name="burned_in_subtitles_label">Burned-in subs</string>
     <string name="mark_burned_in_subtitles">Mark burned-in subtitles</string>

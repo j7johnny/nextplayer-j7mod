@@ -108,6 +108,14 @@ class MediaPickerViewModel(
         collectPlaylists()
     }
 
+    private fun markAllFilesAccessAsked() {
+        viewModelScope.launch {
+            preferencesRepository.updateApplicationPreferences {
+                it.copy(askedAllFilesAccess = true)
+            }
+        }
+    }
+
     private fun setBurnedInSubtitles(paths: List<String>, marked: Boolean) {
         viewModelScope.launch {
             preferencesRepository.updateApplicationPreferences {
@@ -155,6 +163,8 @@ class MediaPickerViewModel(
             )
 
             is MediaPickerAction.ShareSelectedItems -> shareSelectedItems(action.selectionItems)
+
+            is MediaPickerAction.AllFilesAccessAsked -> markAllFilesAccessAsked()
 
             is MediaPickerAction.SetBurnedInSubtitles -> setBurnedInSubtitles(
                 paths = action.videoPaths,
@@ -662,6 +672,9 @@ sealed interface MediaPickerAction {
     /** Marks or unmarks videos whose picture carries subtitles (burned-in). */
     data class SetBurnedInSubtitles(val videoPaths: List<String>, val marked: Boolean) :
         MediaPickerAction
+
+    /** The user answered the one-time question about listing RMVB and similar files. */
+    data object AllFilesAccessAsked : MediaPickerAction
     data object OnNavigateUpClick : MediaPickerAction
     data class OnPlayVideo(val uri: Uri) : MediaPickerAction
     data class OnFolderClick(val folderPath: String) : MediaPickerAction

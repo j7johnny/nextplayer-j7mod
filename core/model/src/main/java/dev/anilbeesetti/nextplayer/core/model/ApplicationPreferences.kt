@@ -17,6 +17,8 @@ data class ApplicationPreferences(
     val directScanFolders: List<String> = emptyList(),
     // Paths of videos the user marked as having subtitles in the picture itself.
     val burnedInSubtitleVideos: List<String> = emptyList(),
+    // Whether the app already asked once for all-files access to list RMVB and the like.
+    val askedAllFilesAccess: Boolean = false,
     val mediaViewMode: MediaViewMode = MediaViewMode.FOLDERS,
     val mediaLayoutMode: MediaLayoutMode = MediaLayoutMode.LIST,
 
